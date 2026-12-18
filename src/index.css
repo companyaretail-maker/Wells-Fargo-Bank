@@ -1,0 +1,82 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Source Sans 3", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-serif: "Libre Baskerville", Georgia, "Times New Roman", serif;
+  --color-wf-red: #D71E28;
+  --color-wf-red-dark: #B31B24;
+  --color-wf-crimson: #9E1B24;
+  --color-wf-gold: #FFCD41;
+  --color-wf-gold-line: #E0B437;
+  --color-wf-purple: #5A469B;
+  --color-wf-purple-hover: #3F2F75;
+  --color-wf-teal: #005A70;
+  --color-wf-teal-light: #006B82;
+  --color-wf-warm-gray: #F4F0ED;
+  --color-wf-section-gray: #F8F7F6;
+  --color-wf-ink: #141414;
+  --color-wf-body: #3B3331;
+  --color-wf-muted: #665E5C;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    color: var(--color-wf-ink);
+    scroll-behavior: smooth;
+  }
+
+  button,
+  a,
+  input,
+  select,
+  textarea {
+    &:focus-visible {
+      outline: 2px solid #5A469B;
+      outline-offset: 2px;
+    }
+  }
+}
+
+/* Wells Fargo subtle studio hero backdrop matching screenshot */
+.wf-hero-backdrop {
+  background:
+    radial-gradient(ellipse 60% 80% at 62% 20%, rgba(255, 255, 255, 0.58) 0%, rgba(255, 255, 255, 0) 70%),
+    linear-gradient(125deg, #DEDCDC 0%, #E7E5E4 32%, #EFECEB 62%, #E5E3E2 100%);
+}
+
+/* Soft subtle warm top glow on the 4 Business Banking feature cards */
+.wf-feature-card {
+  background: linear-gradient(180deg, #FCFBF9 0%, #FFFFFF 36%, #FFFFFF 100%);
+  box-shadow: 0 2px 12px rgba(20, 20, 20, 0.06), 0 0 0 1px rgba(20, 20, 20, 0.06);
+  transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.wf-feature-card:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 8px 22px rgba(20, 20, 20, 0.1), 0 0 0 1px rgba(20, 20, 20, 0.09);
+}
+
+/* Wells Fargo sign-on card elevation */
+.wf-signon-card {
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.14), 0 1px 3px rgba(0, 0, 0, 0.08);
+}
+
+/* Wells Fargo gold short divider bar above section headings */
+.wf-gold-bar {
+  width: 52px;
+  height: 2px;
+  background-color: #E2B432;
+  margin-left: auto;
+  margin-right: auto;
+}
+
+/* Tabular numbers utility */
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Zelle teal section subtle radial depth */
+.wf-zelle-bg {
+  background: radial-gradient(circle at 22% 45%, #006B82 0%, #00586E 52%, #004E63 100%);
+}

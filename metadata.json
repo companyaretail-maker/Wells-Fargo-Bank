@@ -1,0 +1,6 @@
+{
+  "name": "Wells Fargo Business Banking",
+  "description": "Wells Fargo Business Banking application featuring business checking, credit cards, merchant services, lines & loans, payroll, Zelle for Business, product selector, and Business Online banking.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
