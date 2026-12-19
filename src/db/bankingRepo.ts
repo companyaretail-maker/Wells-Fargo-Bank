@@ -8,33 +8,29 @@ import {
   users,
 } from './schema.ts';
 import {
-  LEGACY_STARTER_CHECKING_DESCRIPTIONS,
-  RECONCILED_CHECKING_BALANCE_CENTS,
-  RECONCILED_CHECKING_LEDGER,
-  RECONCILED_LEDGER_MARKER,
+  ACCOUNT_OPEN_DATE_ISO,
+  ACCOUNT_OPEN_DATE_LABEL,
+  INITIAL_CHECKING_BALANCE_CENTS,
+  INITIAL_CHECKING_LEDGER,
+  LEGACY_RESALE_SEED_DESCRIPTIONS,
+  MERCURY_DEPOSIT_CENTS,
+  MERCURY_DEPOSIT_DESCRIPTION,
+  RESALE_LEDGER_MARKER,
+  formatShortDateLabel,
+  parseTxDateToIso,
 } from '../data/reconciledLedgerData.ts';
 
-const LEGACY_STARTER_CHECKING_BALANCE_CENTS = 4862045;
+const CHECKING_ACCOUNT_DETAILS = {
+  accountCode: 'chk-2946',
+  name: 'Initiate Business Checking',
+  mask: '...2946',
+  accountNumber: '6567962946',
+  achRoutingNumber: '125008547',
+  domesticWireRoutingNumber: '121000248',
+  internationalSwiftCode: 'WFBIUS6S',
+} as const;
 
-async function insertReconciledLedgerBatched(
-  tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
-  uid: string,
-  checkingAccountId: number
-) {
-  const BATCH_SIZE = 100;
-  for (let i = 0; i < RECONCILED_CHECKING_LEDGER.length; i += BATCH_SIZE) {
-    const chunk = RECONCILED_CHECKING_LEDGER.slice(i, i + BATCH_SIZE).map((entry) => ({
-      userUid: uid,
-      accountId: checkingAccountId,
-      txDate: entry.txDate,
-      description: entry.description,
-      category: entry.category,
-      amountCents: entry.amountCents,
-      status: entry.status,
-    }));
-    await tx.insert(businessTransactions).values(chunk);
-  }
-}
+const LEGACY_STARTER_ACCOUNT_CODES = ['sav-9104', 'cc-3318', 'loc-7702'];
 
 export async function getOrCreateUser(uid: string, email: string, displayName?: string | null) {
   try {
@@ -61,21 +57,6 @@ export async function getOrCreateUser(uid: string, email: string, displayName?: 
   }
 }
 
-const CHECKING_ACCOUNT_DETAILS = {
-  accountCode: 'chk-2946',
-  mask: '...2946',
-  accountNumber: '6567962946',
-  achRoutingNumber: '125008547',
-  domesticWireRoutingNumber: '121000248',
-  internationalSwiftCode: 'WFBIUS6S',
-} as const;
-
-const SAVINGS_ROUTING_DETAILS = {
-  achRoutingNumber: '125008547',
-  domesticWireRoutingNumber: '121000248',
-  internationalSwiftCode: 'WFBIUS6S',
-} as const;
-
 export async function ensureStarterBusinessData(uid: string) {
   try {
     const existing = await db
@@ -85,113 +66,206 @@ export async function ensureStarterBusinessData(uid: string) {
 
     if (existing.length > 0) {
       const checking = existing.find((a) => a.accountType === 'checking');
-      const savings = existing.find((a) => a.accountType === 'savings');
       if (!checking) {
         return existing;
       }
 
+      const hasLegacyAccounts = existing.some(
+        (a) => a.accountType !== 'checking' || LEGACY_STARTER_ACCOUNT_CODES.includes(a.accountCode)
+      );
+
+      const allUserTx = await db
+        .select()
+        .from(businessTransactions)
+        .where(eq(businessTransactions.userUid, uid));
+
+      const hasPreOpenTx = allUserTx.some(
+        (row) => parseTxDateToIso(row.txDate) < ACCOUNT_OPEN_DATE_ISO
+      );
+      const mercuryMatches = allUserTx.filter(
+        (row) =>
+          row.accountId === checking.id &&
+          row.description === MERCURY_DEPOSIT_DESCRIPTION &&
+          row.amountCents === MERCURY_DEPOSIT_CENTS
+      );
+      const hasLegacyResaleRows = allUserTx.some(
+        (row) =>
+          row.accountId === checking.id &&
+          LEGACY_RESALE_SEED_DESCRIPTIONS.includes(row.description)
+      );
+      const hasResaleMarker = allUserTx.some(
+        (row) =>
+          row.accountId === checking.id && row.description === RESALE_LEDGER_MARKER
+      );
+
       const needsAccountInfoSync =
+        checking.name !== CHECKING_ACCOUNT_DETAILS.name ||
+        checking.accountCode !== CHECKING_ACCOUNT_DETAILS.accountCode ||
+        checking.mask !== CHECKING_ACCOUNT_DETAILS.mask ||
         checking.accountNumber !== CHECKING_ACCOUNT_DETAILS.accountNumber ||
         checking.achRoutingNumber !== CHECKING_ACCOUNT_DETAILS.achRoutingNumber ||
         checking.domesticWireRoutingNumber !== CHECKING_ACCOUNT_DETAILS.domesticWireRoutingNumber ||
         checking.internationalSwiftCode !== CHECKING_ACCOUNT_DETAILS.internationalSwiftCode ||
-        checking.mask !== CHECKING_ACCOUNT_DETAILS.mask ||
-        (savings ? savings.achRoutingNumber !== SAVINGS_ROUTING_DETAILS.achRoutingNumber : false);
+        checking.detailLabel !== 'Account Opened' ||
+        checking.detailValue !== ACCOUNT_OPEN_DATE_LABEL;
 
-      // Check if the reconciled 2024–2026 ledger has already been synced
-      const markerRows = await db
-        .select({ id: businessTransactions.id })
-        .from(businessTransactions)
-        .where(
-          and(
-            eq(businessTransactions.userUid, uid),
-            eq(businessTransactions.accountId, checking.id),
-            eq(businessTransactions.description, RECONCILED_LEDGER_MARKER)
-          )
-        )
-        .limit(1);
+      const hasOutdatedSeedEntry = allUserTx.some((row) => {
+        if (row.accountId !== checking.id) return false;
+        const match = INITIAL_CHECKING_LEDGER.find((e) => e.description === row.description);
+        return match
+          ? row.category !== match.category || row.amountCents !== match.amountCents
+          : false;
+      });
 
-      if (markerRows.length > 0 && !needsAccountInfoSync) {
+      const needsLedgerMigration =
+        hasLegacyAccounts ||
+        hasPreOpenTx ||
+        hasLegacyResaleRows ||
+        hasOutdatedSeedEntry ||
+        mercuryMatches.length !== 1 ||
+        !hasResaleMarker;
+
+      if (!needsAccountInfoSync && !needsLedgerMigration) {
         return existing;
       }
 
-      // Migrate existing user's checking account to the reconciled ledger and/or account routing metadata atomically
       return await db.transaction(async (tx) => {
-        const recheck = await tx
-          .select({ id: businessTransactions.id })
+        // 1. Remove any non-checking accounts (savings, credit cards, lines of credit) and their transactions
+        const legacyAccountIds = existing
+          .filter(
+            (a) => a.accountType !== 'checking' || LEGACY_STARTER_ACCOUNT_CODES.includes(a.accountCode)
+          )
+          .map((a) => a.id);
+
+        if (legacyAccountIds.length > 0) {
+          await tx
+            .delete(businessTransactions)
+            .where(
+              and(
+                eq(businessTransactions.userUid, uid),
+                inArray(businessTransactions.accountId, legacyAccountIds)
+              )
+            );
+
+          await tx
+            .delete(businessAccounts)
+            .where(
+              and(
+                eq(businessAccounts.userUid, uid),
+                inArray(businessAccounts.id, legacyAccountIds)
+              )
+            );
+        }
+
+        // 2. Remove any transactions dated before Dec 10, 2026 or prior replaced seed rows
+        const currentTx = await tx
+          .select()
           .from(businessTransactions)
           .where(
             and(
               eq(businessTransactions.userUid, uid),
-              eq(businessTransactions.accountId, checking.id),
-              eq(businessTransactions.description, RECONCILED_LEDGER_MARKER)
+              eq(businessTransactions.accountId, checking.id)
             )
+          );
+
+        const obsoleteIds = currentTx
+          .filter(
+            (row) =>
+              parseTxDateToIso(row.txDate) < ACCOUNT_OPEN_DATE_ISO ||
+              LEGACY_RESALE_SEED_DESCRIPTIONS.includes(row.description)
           )
-          .limit(1);
+          .map((row) => row.id);
 
-        const [freshChecking] = await tx
-          .select()
-          .from(businessAccounts)
-          .where(and(eq(businessAccounts.id, checking.id), eq(businessAccounts.userUid, uid)));
+        if (obsoleteIds.length > 0) {
+          await tx
+            .delete(businessTransactions)
+            .where(
+              and(
+                eq(businessTransactions.userUid, uid),
+                inArray(businessTransactions.id, obsoleteIds)
+              )
+            );
+        }
 
-        if (freshChecking) {
-          if (recheck.length === 0) {
-            // Remove only the 4 legacy placeholder checking rows, preserving any user-initiated transfers/Zelle activity
+        // 3. Deduplicate Mercury deposit if repeated, normalize categories, and seed any missing Dec 10-17 entries
+        const remainingTx = currentTx.filter((row) => !obsoleteIds.includes(row.id));
+        const existingMercury = remainingTx.filter(
+          (row) => row.description === MERCURY_DEPOSIT_DESCRIPTION
+        );
+
+        if (existingMercury.length > 1) {
+          const duplicateIds = existingMercury.slice(1).map((row) => row.id);
+          await tx
+            .delete(businessTransactions)
+            .where(
+              and(
+                eq(businessTransactions.userUid, uid),
+                inArray(businessTransactions.id, duplicateIds)
+              )
+            );
+        }
+
+        for (const row of remainingTx) {
+          const match = INITIAL_CHECKING_LEDGER.find((e) => e.description === row.description);
+          if (match && (row.category !== match.category || row.amountCents !== match.amountCents)) {
             await tx
-              .delete(businessTransactions)
-              .where(
-                and(
-                  eq(businessTransactions.userUid, uid),
-                  eq(businessTransactions.accountId, freshChecking.id),
-                  inArray(businessTransactions.description, LEGACY_STARTER_CHECKING_DESCRIPTIONS)
-                )
-              );
-
-            await insertReconciledLedgerBatched(tx, uid, freshChecking.id);
-
-            const priorUserDelta = freshChecking.balanceCents - LEGACY_STARTER_CHECKING_BALANCE_CENTS;
-            const reconciledBalance = Math.max(0, RECONCILED_CHECKING_BALANCE_CENTS + priorUserDelta);
-
-            await tx
-              .update(businessAccounts)
-              .set({
-                accountCode: CHECKING_ACCOUNT_DETAILS.accountCode,
-                mask: CHECKING_ACCOUNT_DETAILS.mask,
-                accountNumber: CHECKING_ACCOUNT_DETAILS.accountNumber,
-                achRoutingNumber: CHECKING_ACCOUNT_DETAILS.achRoutingNumber,
-                domesticWireRoutingNumber: CHECKING_ACCOUNT_DETAILS.domesticWireRoutingNumber,
-                internationalSwiftCode: CHECKING_ACCOUNT_DETAILS.internationalSwiftCode,
-                balanceCents: reconciledBalance,
-                availableCents: reconciledBalance,
-                detailLabel: 'Reconciled Ledger',
-                detailValue: 'A1 Retail · Jan 2024 – Dec 2026',
-              })
-              .where(and(eq(businessAccounts.id, freshChecking.id), eq(businessAccounts.userUid, uid)));
-          } else {
-            await tx
-              .update(businessAccounts)
-              .set({
-                accountCode: CHECKING_ACCOUNT_DETAILS.accountCode,
-                mask: CHECKING_ACCOUNT_DETAILS.mask,
-                accountNumber: CHECKING_ACCOUNT_DETAILS.accountNumber,
-                achRoutingNumber: CHECKING_ACCOUNT_DETAILS.achRoutingNumber,
-                domesticWireRoutingNumber: CHECKING_ACCOUNT_DETAILS.domesticWireRoutingNumber,
-                internationalSwiftCode: CHECKING_ACCOUNT_DETAILS.internationalSwiftCode,
-              })
-              .where(and(eq(businessAccounts.id, freshChecking.id), eq(businessAccounts.userUid, uid)));
+              .update(businessTransactions)
+              .set({ category: match.category, amountCents: match.amountCents })
+              .where(and(eq(businessTransactions.id, row.id), eq(businessTransactions.userUid, uid)));
           }
         }
 
-        if (savings) {
-          await tx
-            .update(businessAccounts)
-            .set({
-              achRoutingNumber: SAVINGS_ROUTING_DETAILS.achRoutingNumber,
-              domesticWireRoutingNumber: SAVINGS_ROUTING_DETAILS.domesticWireRoutingNumber,
-              internationalSwiftCode: SAVINGS_ROUTING_DETAILS.internationalSwiftCode,
-            })
-            .where(and(eq(businessAccounts.id, savings.id), eq(businessAccounts.userUid, uid)));
+        const existingDescriptions = new Set(remainingTx.map((row) => row.description));
+        const missingLedgerEntries = INITIAL_CHECKING_LEDGER.filter(
+          (entry) => !existingDescriptions.has(entry.description)
+        );
+
+        if (missingLedgerEntries.length > 0) {
+          await tx.insert(businessTransactions).values(
+            missingLedgerEntries.map((entry) => ({
+              userUid: uid,
+              accountId: checking.id,
+              txDate: entry.txDate,
+              description: entry.description,
+              category: entry.category,
+              amountCents: entry.amountCents,
+              status: entry.status,
+            }))
+          );
         }
+
+        // 4. Recompute exact balance from Dec 10, 2026 onward transactions
+        const finalCheckingTx = await tx
+          .select()
+          .from(businessTransactions)
+          .where(
+            and(
+              eq(businessTransactions.userUid, uid),
+              eq(businessTransactions.accountId, checking.id)
+            )
+          );
+
+        const recomputedBalanceCents = Math.max(
+          0,
+          finalCheckingTx.reduce((sum, row) => sum + row.amountCents, 0)
+        );
+
+        await tx
+          .update(businessAccounts)
+          .set({
+            accountCode: CHECKING_ACCOUNT_DETAILS.accountCode,
+            name: CHECKING_ACCOUNT_DETAILS.name,
+            mask: CHECKING_ACCOUNT_DETAILS.mask,
+            accountNumber: CHECKING_ACCOUNT_DETAILS.accountNumber,
+            achRoutingNumber: CHECKING_ACCOUNT_DETAILS.achRoutingNumber,
+            domesticWireRoutingNumber: CHECKING_ACCOUNT_DETAILS.domesticWireRoutingNumber,
+            internationalSwiftCode: CHECKING_ACCOUNT_DETAILS.internationalSwiftCode,
+            balanceCents: recomputedBalanceCents,
+            availableCents: recomputedBalanceCents,
+            detailLabel: 'Account Opened',
+            detailValue: ACCOUNT_OPEN_DATE_LABEL,
+          })
+          .where(and(eq(businessAccounts.id, checking.id), eq(businessAccounts.userUid, uid)));
 
         return await tx
           .select()
@@ -200,6 +274,7 @@ export async function ensureStarterBusinessData(uid: string) {
       });
     }
 
+    // Fresh sign-on: create single new Initiate Business Checking account opened Dec 10, 2026
     return await db.transaction(async (tx) => {
       const checkAgain = await tx
         .select()
@@ -210,102 +285,40 @@ export async function ensureStarterBusinessData(uid: string) {
         return checkAgain;
       }
 
-      const insertedAccounts = await tx
+      const [checkingAcc] = await tx
         .insert(businessAccounts)
         .values([
           {
             userUid: uid,
             accountCode: CHECKING_ACCOUNT_DETAILS.accountCode,
-            name: 'Navigate Business Checking',
+            name: CHECKING_ACCOUNT_DETAILS.name,
             mask: CHECKING_ACCOUNT_DETAILS.mask,
             accountNumber: CHECKING_ACCOUNT_DETAILS.accountNumber,
             achRoutingNumber: CHECKING_ACCOUNT_DETAILS.achRoutingNumber,
             domesticWireRoutingNumber: CHECKING_ACCOUNT_DETAILS.domesticWireRoutingNumber,
             internationalSwiftCode: CHECKING_ACCOUNT_DETAILS.internationalSwiftCode,
             accountType: 'checking',
-            balanceCents: RECONCILED_CHECKING_BALANCE_CENTS,
-            availableCents: RECONCILED_CHECKING_BALANCE_CENTS,
-            detailLabel: 'Reconciled Ledger',
-            detailValue: 'A1 Retail · Jan 2024 – Dec 2026',
-          },
-          {
-            userUid: uid,
-            accountCode: 'sav-9104',
-            name: 'Business Market Rate Savings',
-            mask: '...9104',
-            accountNumber: null,
-            achRoutingNumber: SAVINGS_ROUTING_DETAILS.achRoutingNumber,
-            domesticWireRoutingNumber: SAVINGS_ROUTING_DETAILS.domesticWireRoutingNumber,
-            internationalSwiftCode: SAVINGS_ROUTING_DETAILS.internationalSwiftCode,
-            accountType: 'savings',
-            balanceCents: 12450000,
-            availableCents: 12450000,
-            detailLabel: 'Relationship Rate',
-            detailValue: '2.50% APY',
-          },
-          {
-            userUid: uid,
-            accountCode: 'cc-3318',
-            name: 'Signify Business Cash® Card',
-            mask: '...3318',
-            accountNumber: null,
-            achRoutingNumber: null,
-            domesticWireRoutingNumber: null,
-            internationalSwiftCode: null,
-            accountType: 'credit',
-            balanceCents: 341280,
-            availableCents: 2158720,
-            detailLabel: 'Cash Rewards',
-            detailValue: '$842.50 redeemable (2% unlimited)',
-          },
-          {
-            userUid: uid,
-            accountCode: 'loc-7702',
-            name: 'BusinessLine® Line of Credit',
-            mask: '...7702',
-            accountNumber: null,
-            achRoutingNumber: null,
-            domesticWireRoutingNumber: null,
-            internationalSwiftCode: null,
-            accountType: 'loc',
-            balanceCents: 0,
-            availableCents: 5000000,
-            detailLabel: 'Credit Limit',
-            detailValue: '$50,000 available',
+            balanceCents: INITIAL_CHECKING_BALANCE_CENTS,
+            availableCents: INITIAL_CHECKING_BALANCE_CENTS,
+            detailLabel: 'Account Opened',
+            detailValue: ACCOUNT_OPEN_DATE_LABEL,
           },
         ])
         .returning();
 
-      const chk = insertedAccounts.find((a) => a.accountCode === CHECKING_ACCOUNT_DETAILS.accountCode)!;
-      const sav = insertedAccounts.find((a) => a.accountCode === 'sav-9104')!;
-      const cc = insertedAccounts.find((a) => a.accountCode === 'cc-3318')!;
-
-      // Insert full reconciled Jan 2024 – Dec 2026 operating transactions for Checking
-      await insertReconciledLedgerBatched(tx, uid, chk.id);
-
-      // Keep starter transactions for Savings and Business Credit Card
-      await tx.insert(businessTransactions).values([
-        {
+      await tx.insert(businessTransactions).values(
+        INITIAL_CHECKING_LEDGER.map((entry) => ({
           userUid: uid,
-          accountId: sav.id,
-          txDate: 'Nov 30, 2026',
-          description: 'Monthly Interest Paid',
-          category: 'Interest',
-          amountCents: 25642,
-          status: 'Posted',
-        },
-        {
-          userUid: uid,
-          accountId: cc.id,
-          txDate: 'Dec 01, 2026',
-          description: 'Uline Shipping Supplies',
-          category: 'Office & Supplies (2% back)',
-          amountCents: -68450,
-          status: 'Posted',
-        },
-      ]);
+          accountId: checkingAcc.id,
+          txDate: entry.txDate,
+          description: entry.description,
+          category: entry.category,
+          amountCents: entry.amountCents,
+          status: entry.status,
+        }))
+      );
 
-      return insertedAccounts;
+      return [checkingAcc];
     });
   } catch (error) {
     console.error('Failed to ensure business accounts:', error);
@@ -387,11 +400,7 @@ export async function executeZelleOperation(params: {
         .where(and(eq(businessAccounts.id, checking.id), eq(businessAccounts.userUid, params.uid)))
         .returning();
 
-      const formattedDate = new Date().toLocaleDateString('en-US', {
-        month: 'short',
-        day: '2-digit',
-        year: 'numeric',
-      });
+      const formattedDate = formatShortDateLabel(new Date());
 
       const description =
         params.mode === 'send'
@@ -476,11 +485,7 @@ export async function executeInternalTransfer(params: {
         .where(and(eq(businessAccounts.id, toAcc.id), eq(businessAccounts.userUid, params.uid)))
         .returning();
 
-      const formattedDate = new Date().toLocaleDateString('en-US', {
-        month: 'short',
-        day: '2-digit',
-        year: 'numeric',
-      });
+      const formattedDate = formatShortDateLabel(new Date());
 
       const [insertedTx] = await tx
         .insert(businessTransactions)
@@ -644,11 +649,7 @@ export async function executeCardPayment(params: {
         .where(and(eq(businessAccounts.id, cardAcc.id), eq(businessAccounts.userUid, params.uid)))
         .returning();
 
-      const formattedDate = new Date().toLocaleDateString('en-US', {
-        month: 'short',
-        day: '2-digit',
-        year: 'numeric',
-      });
+      const formattedDate = formatShortDateLabel(new Date());
 
       const [insertedTx] = await tx
         .insert(businessTransactions)

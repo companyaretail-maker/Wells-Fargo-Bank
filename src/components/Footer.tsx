@@ -8,11 +8,19 @@ interface FooterProps {
   lang: Lang;
   onOpenModal: (modal: ModalType) => void;
   onRecordSaved?: () => void;
+  isDashboardView?: boolean;
+  onSignOff?: () => void;
 }
 
 type HelpDrawer = null | 'location' | 'appointment' | 'quickhelp';
 
-export const Footer: React.FC<FooterProps> = ({ lang, onOpenModal, onRecordSaved }) => {
+export const Footer: React.FC<FooterProps> = ({
+  lang,
+  onOpenModal,
+  onRecordSaved,
+  isDashboardView = false,
+  onSignOff,
+}) => {
   const t = COPY[lang];
   const { user, getIdToken } = useAuth();
   const [openDrawer, setOpenDrawer] = useState<HelpDrawer>(null);
@@ -77,6 +85,90 @@ export const Footer: React.FC<FooterProps> = ({ lang, onOpenModal, onRecordSaved
     'Inclusion & Accessibility',
     'Sitemap',
   ];
+
+  if (isDashboardView) {
+    const leftAuthLinks = [
+      { label: 'Privacy, Cookies, Security & Legal', modal: 'security-center' as ModalType },
+      { label: 'Notice of Data Collection', modal: 'help' as ModalType },
+      { label: 'Do Not Sell or Share My Personal Information', modal: 'help' as ModalType },
+    ];
+    const rightAuthLinks = [
+      { label: 'Online Access Agreement', modal: 'help' as ModalType },
+      { label: 'Give Us Feedback', modal: 'appointment' as ModalType },
+      { label: 'Contact Us', modal: 'help' as ModalType },
+      { label: 'Locations', modal: 'locations' as ModalType },
+    ];
+
+    return (
+      <footer
+        role="contentinfo"
+        className="bg-[#F4F0ED] border-t border-[#DCD6D2] text-[#3B3331] py-5"
+      >
+        <div className="max-w-[1080px] mx-auto px-4 sm:px-6">
+          <div className="text-[12.5px] font-semibold text-[#141414] mb-2.5">
+            Wells Fargo Online<sup>®</sup>
+          </div>
+
+          <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 text-[11.5px] text-[#3B3331]">
+            <ul className="flex flex-wrap items-center gap-y-1.5">
+              {leftAuthLinks.map((item, idx) => (
+                <li key={item.label} className="inline-flex items-center">
+                  <button
+                    type="button"
+                    onClick={() => onOpenModal(item.modal)}
+                    className="hover:underline hover:text-[#141414] cursor-pointer"
+                  >
+                    {item.label}
+                  </button>
+                  {idx < leftAuthLinks.length - 1 && (
+                    <span aria-hidden="true" className="mx-2.5 text-[#B5AEA9]">
+                      |
+                    </span>
+                  )}
+                </li>
+              ))}
+            </ul>
+
+            <ul className="flex flex-wrap items-center gap-y-1.5">
+              {rightAuthLinks.map((item) => (
+                <li key={item.label} className="inline-flex items-center">
+                  <button
+                    type="button"
+                    onClick={() => onOpenModal(item.modal)}
+                    className="hover:underline hover:text-[#141414] cursor-pointer"
+                  >
+                    {item.label}
+                  </button>
+                  <span aria-hidden="true" className="mx-2.5 text-[#B5AEA9]">
+                    |
+                  </span>
+                </li>
+              ))}
+              <li className="inline-flex items-center">
+                <button
+                  type="button"
+                  onClick={onSignOff}
+                  className="inline-flex items-center gap-1.5 font-semibold text-[#141414] hover:underline cursor-pointer"
+                >
+                  <svg width="11" height="15" viewBox="0 0 15 21" aria-hidden="true" focusable="false">
+                    <path
+                      fill="currentColor"
+                      d="M7.3 19.2c-3 0-5.5-2.5-5.5-5.5 0-3 2.5-5.5 5.5-5.5s5.5 2.5 5.5 5.5C12.8 16.7 10.3 19.2 7.3 19.2zM4.1 5c0-1.8 1.4-3.2 3.2-3.2 1.8 0 3.2 1.4 3.2 3.2v2.1C9.5 6.6 8.5 6.4 7.3 6.4c-1.1 0-2.2 0.3-3.2 0.7V5zM12.4 8.5V5.1C12.4 2.3 10.1 0 7.3 0 4.5 0 2.2 2.3 2.2 5.1v3.4C0.8 9.8 0 11.6 0 13.7 0 17.7 3.3 21 7.3 21s7.3-3.3 7.3-7.3C14.6 11.6 13.8 9.8 12.4 8.5z"
+                    />
+                  </svg>
+                  <span>Sign Off</span>
+                </button>
+              </li>
+            </ul>
+          </div>
+
+          <p className="text-[11px] text-[#665E5C] mt-3">
+            © 1999 - 2026 Wells Fargo. NMLSR ID 399801
+          </p>
+        </div>
+      </footer>
+    );
+  }
 
   return (
     <footer className="bg-[#F4F0ED] border-t border-[#E2DDD9] text-[#3B3331]">

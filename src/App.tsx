@@ -1,28 +1,37 @@
 import { useState, useRef } from 'react';
-import { Header } from './components/Header';
+import { Header, DashboardNavTarget } from './components/Header';
 import { HeroSection } from './components/HeroSection';
 import { BusinessSections } from './components/BusinessSections';
 import { Footer } from './components/Footer';
 import { InteractiveModals } from './components/InteractiveModals';
-import { BusinessOnlineDashboard } from './components/BusinessOnlineDashboard';
+import { BusinessOnlineDashboard, DashboardNavRequest } from './components/BusinessOnlineDashboard';
 import { useAuth } from './context/AuthContext';
 import { Lang, ModalType } from './data/businessData';
 
 export default function App() {
-  const { user, signOutUser, signInWithGoogle } = useAuth();
+  const { user, loading: authLoading, signOutUser, signInWithGoogle } = useAuth();
   const [lang, setLang] = useState<Lang>('en');
   const [activeModal, setActiveModal] = useState<ModalType>(null);
-  const [viewingHomeWhileSignedIn, setViewingHomeWhileSignedIn] = useState(false);
+  const [activeDashboardTab, setActiveDashboardTab] = useState<
+    'overview' | 'manage' | 'routing-balance' | 'brokerage'
+  >(() =>
+    typeof window !== 'undefined' && window.location.hash.includes('/services/home/brokerage')
+      ? 'brokerage'
+      : 'overview'
+  );
+  const [dashboardNavRequest, setDashboardNavRequest] = useState<DashboardNavRequest | null>(null);
   const [refreshNonce, setRefreshNonce] = useState(0);
   const usernameInputRef = useRef<HTMLInputElement | null>(null);
 
   const isSignedIn = Boolean(user);
-  const showDashboard = isSignedIn && !viewingHomeWhileSignedIn;
+  const showDashboard = isSignedIn;
   const displayName = user?.displayName || user?.email || 'Business Owner';
 
   const handleFocusSignOn = () => {
     if (isSignedIn) {
-      setViewingHomeWhileSignedIn(false);
+      setActiveDashboardTab('overview');
+      setDashboardNavRequest({ tab: 'overview', nonce: Date.now() });
+      setRefreshNonce((n) => n + 1);
       window.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
@@ -33,15 +42,32 @@ export default function App() {
   };
 
   const handleSignInSuccess = () => {
-    setViewingHomeWhileSignedIn(false);
     setActiveModal(null);
+    setActiveDashboardTab('overview');
+    setDashboardNavRequest({ tab: 'overview', nonce: Date.now() });
+    setRefreshNonce((n) => n + 1);
+    if (typeof window !== 'undefined') {
+      window.history.replaceState(null, '', '#/accounts/home/accountsummary');
+    }
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const handleSignOff = async () => {
     await signOutUser();
-    setViewingHomeWhileSignedIn(false);
+    setActiveDashboardTab('overview');
+    setDashboardNavRequest(null);
+    if (typeof window !== 'undefined' && window.location.hash) {
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    }
     window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleDashboardNavigate = (target: DashboardNavTarget) => {
+    setActiveDashboardTab(target.tab);
+    setDashboardNavRequest({ ...target, nonce: Date.now() });
+    if (target.tab !== 'overview' || (!('scrollTo' in target) && !('action' in target))) {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
   };
 
   return (
@@ -52,24 +78,36 @@ export default function App() {
         onOpenModal={(modal) => setActiveModal(modal)}
         onFocusSignOn={handleFocusSignOn}
         isSignedIn={isSignedIn}
+        isDashboardView={showDashboard}
+        activeDashboardTab={activeDashboardTab}
+        onDashboardNavigate={handleDashboardNavigate}
         username={displayName}
         onSignOff={handleSignOff}
         onGoHome={() => {
           if (isSignedIn) {
-            setViewingHomeWhileSignedIn((prev) => !prev);
+            setActiveDashboardTab('overview');
+            setDashboardNavRequest({ tab: 'overview', nonce: Date.now() });
+            setRefreshNonce((n) => n + 1);
           }
           window.scrollTo({ top: 0, behavior: 'smooth' });
         }}
       />
 
-      {showDashboard ? (
+      {authLoading ? (
+        <main className="flex-1 bg-[#F2F0EE] flex items-center justify-center py-20">
+          <div className="w-8 h-8 border-2 border-[#D71E28] border-t-transparent rounded-full animate-spin" />
+        </main>
+      ) : showDashboard ? (
         <BusinessOnlineDashboard
           username={displayName}
           refreshNonce={refreshNonce}
+          navRequest={dashboardNavRequest}
+          onTabChange={setActiveDashboardTab}
           onSignOff={handleSignOff}
           onOpenModal={(modal) => setActiveModal(modal)}
           onExploreProducts={() => {
-            setViewingHomeWhileSignedIn(true);
+            setActiveDashboardTab('overview');
+            setDashboardNavRequest({ tab: 'overview', nonce: Date.now() });
             window.scrollTo({ top: 0, behavior: 'smooth' });
           }}
         />
@@ -90,6 +128,8 @@ export default function App() {
 
       <Footer
         lang={lang}
+        isDashboardView={showDashboard}
+        onSignOff={handleSignOff}
         onOpenModal={(modal) => setActiveModal(modal)}
         onRecordSaved={() => setRefreshNonce((n) => n + 1)}
       />

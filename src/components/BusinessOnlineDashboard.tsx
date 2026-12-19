@@ -1,11 +1,10 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   ArrowLeftRight,
   Send,
   Search,
   CheckCircle2,
   Building2,
-  CreditCard,
   Landmark,
   ShieldCheck,
   Plus,
@@ -22,7 +21,9 @@ import {
   Eye,
   EyeOff,
   Info,
-  Lock,
+  Settings,
+  Star,
+  X,
 } from 'lucide-react';
 import { ModalType } from '../data/businessData';
 import { useAuth } from '../context/AuthContext';
@@ -33,41 +34,81 @@ import {
   SqlBusinessAccount,
   SqlBusinessApplication,
   SqlBusinessTransaction,
-  submitCardPayment,
   submitInternalTransfer,
   submitZellePayment,
 } from '../lib/api';
 import {
+  ACCOUNT_OPEN_DATE_LABEL,
+  ACCOUNT_OPEN_MONTH_KEY,
+  MERCURY_DEPOSIT_DESCRIPTION,
+  extractCheckNumber,
+  formatLongDateLabel,
+  getCurrentMonthKey,
   getMonthKeyFromTxDate,
+  getStatementMonthOptions,
   parseTxDateToIso,
-  STATEMENT_MONTH_OPTIONS,
 } from '../data/reconciledLedgerData';
 import {
   buildStatementModel,
+  encodeCode39Bars,
   exportStatementDocx,
   exportStatementPdf,
   formatCurrencyCents,
 } from '../lib/statementExport';
+import { BrokerageWorkspace } from './BrokerageWorkspace';
+import type { DashboardNavTarget } from './Header';
+
+export type DashboardNavRequest = DashboardNavTarget & { nonce: number };
 
 interface BusinessOnlineDashboardProps {
   username: string;
   refreshNonce: number;
+  navRequest?: DashboardNavRequest | null;
+  onTabChange?: (tab: 'overview' | 'manage' | 'routing-balance' | 'brokerage') => void;
   onSignOff: () => void;
   onOpenModal: (modal: ModalType) => void;
   onExploreProducts: () => void;
 }
 
 const TX_PAGE_SIZE = 25;
-const MONTHS_DESC = [...STATEMENT_MONTH_OPTIONS].reverse();
+
+const VerificationBarcodeSvg: React.FC<{
+  code: string;
+  compact?: boolean;
+}> = ({ code, compact = false }) => {
+  const { bars, totalWidth, normalized } = useMemo(() => encodeCode39Bars(code), [code]);
+  return (
+    <div className="inline-flex flex-col items-start">
+      <div className="bg-white border border-[#E5E0DC] rounded-xs px-1.5 py-1">
+        <svg
+          viewBox={`0 0 ${totalWidth} 24`}
+          preserveAspectRatio="none"
+          role="img"
+          aria-label={`Verification barcode ${normalized || code}`}
+          className={compact ? 'h-[18px] w-[112px] block' : 'h-[24px] w-[160px] block'}
+        >
+          {bars.map((bar, idx) => (
+            <rect key={idx} x={bar.x} y={0} width={bar.w} height={24} fill="#141414" />
+          ))}
+        </svg>
+      </div>
+      <span className="mt-0.5 font-mono text-[10px] tracking-wide text-[#57534E] tabular-nums">
+        {normalized || code}
+      </span>
+    </div>
+  );
+};
 
 export const BusinessOnlineDashboard: React.FC<BusinessOnlineDashboardProps> = ({
   username,
   refreshNonce,
+  navRequest,
+  onTabChange,
   onSignOff,
   onOpenModal,
   onExploreProducts,
 }) => {
-  const { getIdToken } = useAuth();
+  const { user, getIdToken } = useAuth();
   const [accounts, setAccounts] = useState<SqlBusinessAccount[]>([]);
   const [transactions, setTransactions] = useState<SqlBusinessTransaction[]>([]);
   const [applications, setApplications] = useState<SqlBusinessApplication[]>([]);
@@ -78,8 +119,32 @@ export const BusinessOnlineDashboard: React.FC<BusinessOnlineDashboardProps> = (
   const [actionError, setActionError] = useState<string | null>(null);
   const [submittingAction, setSubmittingAction] = useState(false);
 
+  // Live current date captured and refreshed on login/data load so bank statements stay up to date
+  const [sessionDate, setSessionDate] = useState<Date>(() => new Date());
+  const currentMonthKey = useMemo(() => getCurrentMonthKey(sessionDate), [sessionDate]);
+  const monthOptionsAsc = useMemo(() => getStatementMonthOptions(sessionDate), [sessionDate]);
+  const monthOptionsDesc = useMemo(() => [...monthOptionsAsc].reverse(), [monthOptionsAsc]);
+  const todayLongLabel = useMemo(() => formatLongDateLabel(sessionDate), [sessionDate]);
+
+  const [viewLayout, setViewLayout] = useState<'card' | 'list'>('card');
+  const [openMenuAccountId, setOpenMenuAccountId] = useState<number | null>(null);
+  const [customizeOpen, setCustomizeOpen] = useState(false);
+  const [accountOverlayOpen, setAccountOverlayOpen] = useState(false);
+  const [accountOverlayTab, setAccountOverlayTab] = useState<'statements' | 'account-info'>(
+    'statements'
+  );
+  const menuContainerRef = useRef<HTMLDivElement | null>(null);
+  const activitySectionRef = useRef<HTMLDivElement | null>(null);
+  const paymentRailRef = useRef<HTMLDivElement | null>(null);
+
   const [activeAction, setActiveAction] = useState<'zelle' | 'transfer' | 'card'>('zelle');
-  const [dashboardTab, setDashboardTab] = useState<'overview' | 'manage' | 'routing-balance'>('overview');
+  const [dashboardTab, setDashboardTab] = useState<
+    'overview' | 'manage' | 'routing-balance' | 'brokerage'
+  >(() =>
+    typeof window !== 'undefined' && window.location.hash.includes('/services/home/brokerage')
+      ? 'brokerage'
+      : 'overview'
+  );
   const [routingAccId, setRoutingAccId] = useState<number>(0);
   const [showFullAccountNum, setShowFullAccountNum] = useState(true);
   const [copiedField, setCopiedField] = useState<string | null>(null);
@@ -89,18 +154,19 @@ export const BusinessOnlineDashboard: React.FC<BusinessOnlineDashboardProps> = (
   const [txTypeFilter, setTxTypeFilter] = useState<'all' | 'deposits' | 'withdrawals'>('all');
   const [txPage, setTxPage] = useState(1);
 
-  // Statements & Documents Center (Jan 2024 – Dec 2026)
+  // Statements & Documents Center (Dec 10, 2026 – live present date)
   const [stmtMode, setStmtMode] = useState<'range' | 'monthly'>('range');
   const [stmtAccountId, setStmtAccountId] = useState<number | 'all'>('all');
-  const [stmtStartMonth, setStmtStartMonth] = useState('2024-01');
-  const [stmtEndMonth, setStmtEndMonth] = useState('2026-12');
-  const [stmtSingleMonth, setStmtSingleMonth] = useState('2026-12');
+  const [stmtStartMonth, setStmtStartMonth] = useState(ACCOUNT_OPEN_MONTH_KEY);
+  const [stmtEndMonth, setStmtEndMonth] = useState(() => getCurrentMonthKey(new Date()));
+  const [stmtSingleMonth, setStmtSingleMonth] = useState(() => getCurrentMonthKey(new Date()));
   const [exportingFormat, setExportingFormat] = useState<'pdf' | 'docx' | null>(null);
   const [exportNotice, setExportNotice] = useState<string | null>(null);
+  const [expandedMonthKey, setExpandedMonthKey] = useState<string | null>(null);
 
   // Zelle form
   const [zelleMode, setZelleMode] = useState<'send' | 'request'>('send');
-  const [zelleTarget, setZelleTarget] = useState('Pacific Packaging Co.');
+  const [zelleTarget, setZelleTarget] = useState('Nike / Jordan Resell Supplier');
   const [zelleAmt, setZelleAmt] = useState('');
   const [zelleMemo, setZelleMemo] = useState('');
 
@@ -108,13 +174,76 @@ export const BusinessOnlineDashboard: React.FC<BusinessOnlineDashboardProps> = (
   const [fromAccId, setFromAccId] = useState<number>(0);
   const [toAccId, setToAccId] = useState<number>(0);
   const [transferAmt, setTransferAmt] = useState('');
-  const [cardPayAmt, setCardPayAmt] = useState('');
   const [feedback, setFeedback] = useState('');
   const [cancelingId, setCancelingId] = useState<number | null>(null);
+
+  useEffect(() => {
+    const handleOutside = (e: MouseEvent) => {
+      if (menuContainerRef.current && !menuContainerRef.current.contains(e.target as Node)) {
+        setOpenMenuAccountId(null);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, []);
+
+  useEffect(() => {
+    onTabChange?.(dashboardTab);
+    if (typeof window === 'undefined') return;
+    const targetHash =
+      dashboardTab === 'brokerage'
+        ? '#/services/home/brokerage'
+        : '#/accounts/home/accountsummary';
+    if (window.location.hash !== targetHash) {
+      window.history.replaceState(null, '', targetHash);
+    }
+  }, [dashboardTab, onTabChange]);
+
+  useEffect(() => {
+    if (!navRequest) return;
+    setDashboardTab(navRequest.tab);
+    if (navRequest.tab === 'overview') {
+      if (navRequest.openOverlay) {
+        setAccountOverlayTab(navRequest.openOverlay);
+        setAccountOverlayOpen(true);
+      } else if (navRequest.action) {
+        setActiveAction(navRequest.action);
+        setTimeout(() => {
+          paymentRailRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }, 60);
+      } else if (navRequest.scrollTo === 'activity') {
+        setTimeout(() => {
+          activitySectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }, 60);
+      }
+    }
+  }, [navRequest]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleHashChange = () => {
+      if (window.location.hash.includes('/services/home/brokerage')) {
+        setDashboardTab('brokerage');
+      } else if (window.location.hash.includes('/accounts/home/accountsummary')) {
+        setDashboardTab('overview');
+      }
+    };
+    window.addEventListener('hashchange', handleHashChange);
+    return () => window.removeEventListener('hashchange', handleHashChange);
+  }, []);
 
   const loadData = useCallback(async () => {
     setLoading(true);
     setLoadError(null);
+    const liveNow = new Date();
+    const liveMonthKey = getCurrentMonthKey(liveNow);
+    setSessionDate(liveNow);
+    setStmtMode('range');
+    setStmtStartMonth(ACCOUNT_OPEN_MONTH_KEY);
+    setStmtEndMonth(liveMonthKey);
+    setStmtSingleMonth(liveMonthKey);
+    setTxPeriodFilter('all');
+
     try {
       const token = await getIdToken();
       if (!token) {
@@ -140,6 +269,8 @@ export const BusinessOnlineDashboard: React.FC<BusinessOnlineDashboardProps> = (
       if (depositAccounts.length >= 2) {
         setFromAccId((prev) => prev || depositAccounts[0].id);
         setToAccId((prev) => prev || depositAccounts[1].id);
+      } else if (depositAccounts.length === 1) {
+        setFromAccId(depositAccounts[0].id);
       }
     } catch (err: unknown) {
       setLoadError(err instanceof Error ? err.message : 'Unable to load account summary.');
@@ -152,17 +283,44 @@ export const BusinessOnlineDashboard: React.FC<BusinessOnlineDashboardProps> = (
     void loadData();
   }, [loadData, refreshNonce]);
 
-  const totalCashCents = accounts
-    .filter((a) => a.accountType === 'checking' || a.accountType === 'savings')
-    .reduce((sum, a) => sum + a.balanceCents, 0);
+  useEffect(() => {
+    const syncDateIfChanged = () => {
+      const now = new Date();
+      setSessionDate((prev) => {
+        const prevKey = `${prev.getFullYear()}-${prev.getMonth()}-${prev.getDate()}`;
+        const nowKey = `${now.getFullYear()}-${now.getMonth()}-${now.getDate()}`;
+        if (prevKey === nowKey) return prev;
+        const liveMonthKey = getCurrentMonthKey(now);
+        setStmtEndMonth(liveMonthKey);
+        setStmtSingleMonth(liveMonthKey);
+        return now;
+      });
+    };
 
-  const creditCardAccount = accounts.find((a) => a.accountType === 'credit');
-  const checkingAccount = accounts.find((a) => a.accountType === 'checking');
-  const depositAccounts = accounts.filter(
-    (a) => a.accountType === 'checking' || a.accountType === 'savings'
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        syncDateIfChanged();
+      }
+    };
+
+    window.addEventListener('focus', syncDateIfChanged);
+    document.addEventListener('visibilitychange', handleVisibility);
+    const interval = window.setInterval(syncDateIfChanged, 60000);
+    return () => {
+      window.removeEventListener('focus', syncDateIfChanged);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.clearInterval(interval);
+    };
+  }, []);
+
+  const checkingAccounts = useMemo(
+    () => accounts.filter((a) => a.accountType === 'checking'),
+    [accounts]
   );
+  const checkingAccount = checkingAccounts[0];
+  const depositAccounts = checkingAccounts;
   const routingAccount =
-    depositAccounts.find((a) => a.id === routingAccId) || checkingAccount || depositAccounts[0] || null;
+    checkingAccounts.find((a) => a.id === routingAccId) || checkingAccount || null;
 
   const handleCopyDetail = async (key: string, value: string) => {
     try {
@@ -252,42 +410,6 @@ export const BusinessOnlineDashboard: React.FC<BusinessOnlineDashboardProps> = (
     }
   };
 
-  const handleCardPaySubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setActionError(null);
-    setFeedback('');
-    const val = parseFloat(cardPayAmt);
-    if (!val || val <= 0 || !creditCardAccount) return;
-
-    setSubmittingAction(true);
-    try {
-      const token = await getIdToken();
-      if (!token) throw new Error('Please sign on again to continue.');
-      const res = await submitCardPayment(token, {
-        fromAccountId: fromAccId,
-        cardAccountId: creditCardAccount.id,
-        amount: val,
-      });
-
-      setAccounts((prev) =>
-        prev.map((a) => {
-          if (a.id === res.fromAccount.id) return res.fromAccount;
-          if (a.id === res.cardAccount.id) return res.cardAccount;
-          return a;
-        })
-      );
-      setTransactions((prev) => [res.transaction, ...prev]);
-      setCardPayAmt('');
-      setFeedback(
-        `Paid $${val.toFixed(2)} toward ${res.cardAccount.name} (${res.cardAccount.mask}).`
-      );
-    } catch (err: unknown) {
-      setActionError(err instanceof Error ? err.message : 'Unable to process card payment.');
-    } finally {
-      setSubmittingAction(false);
-    }
-  };
-
   const handleCancelAppointment = async (id: number) => {
     setCancelingId(id);
     try {
@@ -308,6 +430,12 @@ export const BusinessOnlineDashboard: React.FC<BusinessOnlineDashboardProps> = (
       const isoA = parseTxDateToIso(a.txDate);
       const isoB = parseTxDateToIso(b.txDate);
       if (isoA !== isoB) return isoB.localeCompare(isoA);
+      if (a.description === MERCURY_DEPOSIT_DESCRIPTION && b.description !== MERCURY_DEPOSIT_DESCRIPTION) {
+        return 1;
+      }
+      if (b.description === MERCURY_DEPOSIT_DESCRIPTION && a.description !== MERCURY_DEPOSIT_DESCRIPTION) {
+        return -1;
+      }
       return b.id - a.id;
     });
   }, [transactions]);
@@ -363,39 +491,51 @@ export const BusinessOnlineDashboard: React.FC<BusinessOnlineDashboardProps> = (
     return { deposits, withdrawals, net: deposits - withdrawals };
   }, [filteredTx]);
 
-  // Live Statement Model for Statements & Documents export center
+  // Live Statement Model (Dec 10, 2026 – live present date)
   const effectiveStartMonth = stmtMode === 'monthly' ? stmtSingleMonth : stmtStartMonth;
   const effectiveEndMonth = stmtMode === 'monthly' ? stmtSingleMonth : stmtEndMonth;
 
   const statementModel = useMemo(
     () =>
       buildStatementModel({
-        accounts,
+        accounts: checkingAccounts,
         selectedAccountId: stmtAccountId,
         transactions,
         startMonthKey: effectiveStartMonth,
         endMonthKey: effectiveEndMonth,
         accountHolder: username,
+        referenceDate: sessionDate,
       }),
-    [accounts, stmtAccountId, transactions, effectiveStartMonth, effectiveEndMonth, username]
+    [
+      checkingAccounts,
+      stmtAccountId,
+      transactions,
+      effectiveStartMonth,
+      effectiveEndMonth,
+      username,
+      sessionDate,
+    ]
   );
 
-  const handleApplyPreset = (preset: 'all' | '2026' | '2025' | '2024') => {
+  const fullYearStatementModel = useMemo(
+    () =>
+      buildStatementModel({
+        accounts: checkingAccounts,
+        selectedAccountId: stmtAccountId,
+        transactions,
+        startMonthKey: ACCOUNT_OPEN_MONTH_KEY,
+        endMonthKey: currentMonthKey,
+        accountHolder: username,
+        referenceDate: sessionDate,
+      }),
+    [checkingAccounts, stmtAccountId, transactions, currentMonthKey, username, sessionDate]
+  );
+
+  const handleApplyToPresent = () => {
     setExportNotice(null);
     setStmtMode('range');
-    if (preset === 'all') {
-      setStmtStartMonth('2024-01');
-      setStmtEndMonth('2026-12');
-    } else if (preset === '2026') {
-      setStmtStartMonth('2026-01');
-      setStmtEndMonth('2026-12');
-    } else if (preset === '2025') {
-      setStmtStartMonth('2025-01');
-      setStmtEndMonth('2025-12');
-    } else {
-      setStmtStartMonth('2024-01');
-      setStmtEndMonth('2024-12');
-    }
+    setStmtStartMonth(ACCOUNT_OPEN_MONTH_KEY);
+    setStmtEndMonth(currentMonthKey);
   };
 
   const handleExportPdf = () => {
@@ -424,11 +564,39 @@ export const BusinessOnlineDashboard: React.FC<BusinessOnlineDashboardProps> = (
     }
   };
 
+  const handleExportMonth = async (monthKey: string, format: 'pdf' | 'docx') => {
+    setExportNotice(null);
+    setExportingFormat(format);
+    try {
+      const monthModel = buildStatementModel({
+        accounts: checkingAccounts,
+        selectedAccountId: stmtAccountId,
+        transactions,
+        startMonthKey: monthKey,
+        endMonthKey: monthKey,
+        accountHolder: username,
+        referenceDate: sessionDate,
+      });
+      if (format === 'pdf') {
+        exportStatementPdf(monthModel);
+        setExportNotice(`Downloaded PDF statement for ${monthModel.periodLabel}.`);
+      } else {
+        await exportStatementDocx(monthModel);
+        setExportNotice(`Downloaded Word (.docx) statement for ${monthModel.periodLabel}.`);
+      }
+    } catch {
+      setLoadError(`Unable to generate ${format.toUpperCase()} statement. Please try again.`);
+    } finally {
+      setExportingFormat(null);
+    }
+  };
+
   const handleExportCsv = () => {
     const escapeCell = (value: string) => `"${value.replace(/"/g, '""')}"`;
-    const header = ['Date', 'Description', 'Category', 'Status', 'Amount (USD)'];
+    const header = ['Date', 'Check #', 'Description', 'Category', 'Status', 'Amount (USD)'];
     const rows = filteredTx.map((tx) => [
       escapeCell(tx.txDate),
+      escapeCell(extractCheckNumber(tx.description)),
       escapeCell(tx.description),
       escapeCell(tx.category),
       escapeCell(tx.status),
@@ -447,914 +615,1309 @@ export const BusinessOnlineDashboard: React.FC<BusinessOnlineDashboardProps> = (
   };
 
   return (
-    <div className="bg-[#F6F4F2] min-h-[calc(100vh-68px)] py-8">
-      <div className="max-w-[1160px] mx-auto px-4 sm:px-6">
-        {/* Welcome Banner */}
-        <div className="bg-white rounded-xl p-6 border border-[#E5E0DC] flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <div className="text-[12.5px] font-semibold text-[#B31B24]">
-              Wells Fargo Business Online® · A1 Retail Sneaker Company
-            </div>
-            <h1 className="text-[26px] sm:text-[30px] font-normal text-[#141414] mt-0.5">
-              Welcome back, {username}
-            </h1>
-            <p className="text-[13.5px] text-[#665E5C] mt-0.5">
-              Total Liquid Business Cash:{' '}
-              <strong className="text-[#141414] tabular-nums">
-                ${formatDollars(totalCashCents)}
-              </strong>
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-3">
-            <button
-              type="button"
-              onClick={onExploreProducts}
-              className="border border-[#C7C2BF] bg-white hover:bg-[#F4F0ED] text-[#3B3331] text-[13.5px] font-semibold px-4 py-2 rounded-full cursor-pointer whitespace-nowrap"
-            >
-              Business Banking Home
-            </button>
-            <button
-              type="button"
-              onClick={() => onOpenModal('product-selector')}
-              className="border border-[#3B3331] bg-white hover:bg-[#F4F0ED] text-[#141414] text-[13.5px] font-semibold px-5 py-2 rounded-full cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap"
-            >
-              <Plus className="w-4 h-4" />
-              Open New Business Account
-            </button>
-            <button
-              type="button"
-              onClick={onSignOff}
-              className="bg-[#D71E28] hover:bg-[#B31B24] text-white text-[13.5px] font-semibold px-5 py-2 rounded-full cursor-pointer whitespace-nowrap"
-            >
-              Sign Off
-            </button>
-          </div>
-        </div>
+    <div className="relative bg-[#F2F0EE] min-h-[calc(100vh-152px)] py-6 sm:py-7">
+      {/* Subtle warm lifestyle top band matching connect.secure.wellsfargo.com */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-x-0 top-0 h-[230px] bg-gradient-to-b from-[#E7E0D8] via-[#EEE9E3] to-[#F2F0EE]"
+      />
 
-        {/* Localized Error Banner */}
-        {loadError && (
-          <div
-            role="alert"
-            className="mt-5 bg-white border border-[#D71E28]/40 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3 text-[14px] text-[#B31B24]"
-          >
-            <div className="flex items-center gap-2.5">
-              <AlertCircle className="w-5 h-5 shrink-0" />
-              <span>{loadError}</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => void loadData()}
-              className="text-[13px] font-semibold text-[#5A469B] hover:underline cursor-pointer"
-            >
-              Try again
-            </button>
-          </div>
-        )}
-
-        {/* Authenticated Dashboard Navigation Tabs (Overview · Manage · Routing & balance info) */}
-        <div className="mt-5 bg-white rounded-xl border border-[#E5E0DC] px-3 sm:px-6 flex items-center justify-between gap-4 overflow-x-auto">
-          <nav aria-label="Account Workspace Views" className="flex items-center gap-6 sm:gap-9">
-            {[
-              { id: 'overview' as const, label: 'Overview' },
-              { id: 'manage' as const, label: 'Manage' },
-              { id: 'routing-balance' as const, label: 'Routing & balance info' },
-            ].map((tab) => {
-              const isActive = dashboardTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setDashboardTab(tab.id)}
-                  className={`relative py-3.5 text-[14px] whitespace-nowrap cursor-pointer transition-colors ${
-                    isActive
-                      ? 'font-bold text-[#141414]'
-                      : 'font-normal text-[#3B3331] hover:text-[#141414]'
-                  }`}
-                >
-                  {tab.label}
-                  {isActive && (
-                    <span
-                      aria-hidden="true"
-                      className="absolute bottom-0 left-0 right-0 h-[3px] bg-[#141414] rounded-t-xs"
-                    />
-                  )}
-                </button>
-              );
-            })}
-          </nav>
-          <div className="hidden md:flex items-center gap-1.5 text-[12px] text-[#665E5C] shrink-0">
-            <Lock className="w-3.5 h-3.5 text-[#5A469B]" />
-            <span>Authenticated Session</span>
-          </div>
-        </div>
-
-        {dashboardTab === 'routing-balance' && (
-          <div className="mt-6 max-w-[780px] mx-auto space-y-6">
-            {/* Account Selector & Back Link */}
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <button
-                type="button"
-                onClick={() => setDashboardTab('overview')}
-                className="inline-flex items-center gap-1.5 text-[13.5px] font-semibold text-[#5A469B] hover:underline cursor-pointer"
-              >
-                <ChevronLeft className="w-4 h-4" />
-                Back to Overview
-              </button>
-              {depositAccounts.length > 0 && (
-                <div className="flex items-center gap-2">
-                  <label htmlFor="routing-acc-select" className="text-[12.5px] font-semibold text-[#3B3331]">
-                    Account:
-                  </label>
-                  <select
-                    id="routing-acc-select"
-                    value={routingAccount?.id ?? ''}
-                    onChange={(e) => setRoutingAccId(Number(e.target.value))}
-                    className="px-3 py-1.5 text-[13.5px] border border-[#C7C2BF] rounded-lg bg-white text-[#141414]"
-                  >
-                    {depositAccounts.map((acc) => (
-                      <option key={acc.id} value={acc.id}>
-                        {acc.name} ({acc.mask})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              )}
-            </div>
-
-            {loading || !routingAccount ? (
-              <div className="bg-white rounded-2xl p-6 border border-[#E5E0DC] h-64 animate-pulse" />
-            ) : (
-              <>
-                {/* Account info Section */}
-                <section>
-                  <div className="flex items-center justify-between mb-3 px-1">
-                    <h2 className="text-[22px] font-light text-[#141414] tracking-[-0.01em]">
-                      Account info
-                    </h2>
-                    <span className="text-[12.5px] font-medium text-[#665E5C]">
-                      {routingAccount.name} ({routingAccount.mask})
-                    </span>
-                  </div>
-                  <div className="bg-white rounded-2xl border border-[#E5E0DC] shadow-xs divide-y divide-[#EFEAE6]">
-                    <div className="px-5 py-4 flex flex-wrap items-center justify-between gap-3">
-                      <span className="text-[15px] font-semibold text-[#141414]">
-                        Account number
-                      </span>
-                      <div className="flex items-center gap-2.5">
-                        <span className="text-[15.5px] font-semibold text-[#141414] tabular-nums tracking-wide">
-                          {routingAccount.accountNumber
-                            ? showFullAccountNum
-                              ? routingAccount.accountNumber
-                              : `••••••${routingAccount.accountNumber.slice(-4)}`
-                            : routingAccount.mask}
-                        </span>
-                        {routingAccount.accountNumber && (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => setShowFullAccountNum((prev) => !prev)}
-                              aria-label={showFullAccountNum ? 'Hide account number' : 'Show account number'}
-                              className="p-1.5 rounded-md text-[#665E5C] hover:text-[#141414] hover:bg-[#F4F0ED] cursor-pointer"
-                            >
-                              {showFullAccountNum ? (
-                                <EyeOff className="w-4 h-4" />
-                              ) : (
-                                <Eye className="w-4 h-4" />
-                              )}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                void handleCopyDetail('acct-num', routingAccount.accountNumber!)
-                              }
-                              aria-label="Copy account number"
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[#E5E0DC] text-[12px] font-semibold text-[#3B3331] hover:bg-[#F4F0ED] cursor-pointer"
-                            >
-                              {copiedField === 'acct-num' ? (
-                                <>
-                                  <Check className="w-3.5 h-3.5 text-emerald-700" />
-                                  Copied
-                                </>
-                              ) : (
-                                <>
-                                  <Copy className="w-3.5 h-3.5" />
-                                  Copy
-                                </>
-                              )}
-                            </button>
-                          </>
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="px-5 py-4 space-y-3.5">
-                      <h3 className="text-[15px] font-semibold text-[#141414]">
-                        Routing numbers
-                      </h3>
-
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-[14.5px]">
-                        <span className="text-[#3B3331]">
-                          Direct deposit &amp; electronic payments
-                        </span>
-                        <div className="flex items-center gap-2">
-                          <span className="font-medium text-[#141414] tabular-nums">
-                            {routingAccount.achRoutingNumber || 'Unavailable'}
-                          </span>
-                          {routingAccount.achRoutingNumber && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                void handleCopyDetail('ach', routingAccount.achRoutingNumber!)
-                              }
-                              aria-label="Copy direct deposit routing number"
-                              className="p-1.5 rounded-md text-[#665E5C] hover:text-[#141414] hover:bg-[#F4F0ED] cursor-pointer"
-                            >
-                              {copiedField === 'ach' ? (
-                                <Check className="w-3.5 h-3.5 text-emerald-700" />
-                              ) : (
-                                <Copy className="w-3.5 h-3.5" />
-                              )}
-                            </button>
-                          )}
-                        </div>
-                      </div>
-
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-[14.5px]">
-                        <span className="text-[#3B3331]">Domestic wire transfers</span>
-                        <div className="flex items-center gap-2">
-                          <span className="font-medium text-[#141414] tabular-nums">
-                            {routingAccount.domesticWireRoutingNumber || 'Unavailable'}
-                          </span>
-                          {routingAccount.domesticWireRoutingNumber && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                void handleCopyDetail(
-                                  'dom-wire',
-                                  routingAccount.domesticWireRoutingNumber!
-                                )
-                              }
-                              aria-label="Copy domestic wire routing number"
-                              className="p-1.5 rounded-md text-[#665E5C] hover:text-[#141414] hover:bg-[#F4F0ED] cursor-pointer"
-                            >
-                              {copiedField === 'dom-wire' ? (
-                                <Check className="w-3.5 h-3.5 text-emerald-700" />
-                              ) : (
-                                <Copy className="w-3.5 h-3.5" />
-                              )}
-                            </button>
-                          )}
-                        </div>
-                      </div>
-
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-[14.5px]">
-                        <span className="text-[#3B3331]">International wire transfers</span>
-                        <div className="flex items-center gap-2">
-                          <span className="font-medium text-[#141414] tabular-nums">
-                            {routingAccount.internationalSwiftCode || 'Unavailable'}
-                          </span>
-                          {routingAccount.internationalSwiftCode && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                void handleCopyDetail(
-                                  'intl-swift',
-                                  routingAccount.internationalSwiftCode!
-                                )
-                              }
-                              aria-label="Copy SWIFT code"
-                              className="p-1.5 rounded-md text-[#665E5C] hover:text-[#141414] hover:bg-[#F4F0ED] cursor-pointer"
-                            >
-                              {copiedField === 'intl-swift' ? (
-                                <Check className="w-3.5 h-3.5 text-emerald-700" />
-                              ) : (
-                                <Copy className="w-3.5 h-3.5" />
-                              )}
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                </section>
-
-                {/* Balance info Section */}
-                <section>
-                  <h2 className="text-[22px] font-light text-[#141414] tracking-[-0.01em] mb-3 px-1">
-                    Balance info
-                  </h2>
-                  <div className="bg-white rounded-2xl border border-[#E5E0DC] shadow-xs p-5 space-y-3.5">
-                    <div className="flex items-center justify-between gap-3 text-[14.5px]">
-                      <span className="inline-flex items-center gap-1.5 text-[#3B3331]">
-                        Current posted balance
-                        <Info
-                          className="w-3.5 h-3.5 text-[#665E5C]"
-                          aria-label="Balance reflecting all posted deposits and withdrawals"
-                        />
-                      </span>
-                      <span className="font-medium text-[#141414] tabular-nums">
-                        ${formatDollars(routingAccount.balanceCents)}
-                      </span>
-                    </div>
-
-                    <div className="flex items-center justify-between gap-3 text-[14.5px]">
-                      <span className="text-[#3B3331]">Pending withdrawals/debits</span>
-                      <span className="font-medium text-[#141414] tabular-nums">$0.00</span>
-                    </div>
-
-                    <div className="flex items-center justify-between gap-3 text-[14.5px]">
-                      <span className="text-[#3B3331]">Pending deposits/credits</span>
-                      <span className="font-medium text-[#141414] tabular-nums">$0.00</span>
-                    </div>
-
-                    <div className="pt-3 border-t border-[#EAE5E1] flex items-center justify-between gap-3 text-[15px]">
-                      <span className="inline-flex items-center gap-1.5 font-semibold text-[#141414]">
-                        Available balance
-                        <Info
-                          className="w-3.5 h-3.5 text-[#665E5C]"
-                          aria-label="Funds currently available for withdrawal and payments"
-                        />
-                      </span>
-                      <span className="font-bold text-[#141414] tabular-nums">
-                        ${formatDollars(routingAccount.availableCents)}
-                      </span>
-                    </div>
-                  </div>
-                </section>
-
-                {/* Interest Section */}
-                <section>
-                  <h2 className="text-[22px] font-light text-[#141414] tracking-[-0.01em] mb-3 px-1">
-                    Interest
-                  </h2>
-                  <div className="bg-white rounded-2xl border border-[#E5E0DC] shadow-xs p-5 space-y-3">
-                    <div className="flex items-center justify-between text-[14.5px]">
-                      <span className="text-[#3B3331]">Annual Percentage Yield (APY)</span>
-                      <span className="font-medium text-[#141414] tabular-nums">
-                        {routingAccount.accountType === 'savings' ? '2.50%' : '0.00%'}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between text-[14.5px]">
-                      <span className="text-[#3B3331]">Interest paid year-to-date</span>
-                      <span className="font-medium text-[#141414] tabular-nums">
-                        {routingAccount.accountType === 'savings' ? '$256.42' : '$0.00'}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between text-[14.5px]">
-                      <span className="text-[#3B3331]">Interest paid last year</span>
-                      <span className="font-medium text-[#141414] tabular-nums">$0.00</span>
-                    </div>
-                  </div>
-                </section>
-
-                <div className="flex items-center gap-2 text-[12px] text-[#665E5C] px-1">
-                  <ShieldCheck className="w-4 h-4 text-[#5A469B] shrink-0" />
-                  <span>
-                    Account and routing numbers are only displayed after authenticated Wells Fargo Business Online® sign-on.
-                  </span>
-                </div>
-              </>
-            )}
-          </div>
-        )}
-
-        {dashboardTab === 'manage' && (
-          <div className="mt-6 grid grid-cols-1 md:grid-cols-2 gap-5">
-            <div className="bg-white rounded-xl p-6 border border-[#E5E0DC] space-y-4">
+      <div className="relative max-w-[1080px] mx-auto px-4 sm:px-6">
+        {/* Two-Column Account Summary Shell matching Wells Fargo Online HTML */}
+        <div className="flex flex-col lg:flex-row gap-6 items-start">
+          {/* LEFT MAIN COLUMN */}
+          <div className="flex-1 min-w-0 w-full space-y-5">
+            {/* Account Summary Title Row + Customize & Standard/List View Controls */}
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#DCD7D3] pb-3">
               <div>
-                <h2 className="text-[19px] font-semibold text-[#141414]">
-                  Account Preferences &amp; Transfers
-                </h2>
-                <p className="text-[13px] text-[#665E5C] mt-0.5">
-                  Configure deposit instructions, electronic statements, and account controls for A1 Retail Sneaker Company.
+                <h1 className="font-serif text-[26px] sm:text-[28px] font-normal text-[#4A4542] leading-tight">
+                  {dashboardTab === 'brokerage' ? 'Brokerage & Advisors' : 'Account Summary'}
+                </h1>
+                <p className="text-[12px] text-[#665E5C] mt-0.5">
+                  A1 Retail Company LLC · A1 Retail Sneaker Company · {ACCOUNT_OPEN_DATE_LABEL} – {todayLongLabel}
                 </p>
               </div>
-              <div className="divide-y divide-[#F0ECE9] text-[14px]">
-                <div className="py-3 flex items-center justify-between gap-3">
-                  <div>
-                    <div className="font-semibold text-[#141414]">Direct Deposit &amp; Wire Instructions</div>
-                    <div className="text-[12.5px] text-[#665E5C]">
-                      View account number ({checkingAccount?.mask}) and ACH/wire routing numbers
-                    </div>
-                  </div>
+
+              <div className="flex items-center gap-3 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setCustomizeOpen((prev) => !prev)}
+                  className="inline-flex items-center gap-1.5 text-[13px] font-medium text-[#3A2875] hover:underline cursor-pointer whitespace-nowrap"
+                >
+                  <Settings className="w-4 h-4 text-[#5A469B]" />
+                  <span>Customize</span>
+                </button>
+                <span className="h-4 w-px bg-[#CFC9C4]" aria-hidden="true" />
+                <div
+                  className="inline-flex items-center gap-1"
+                  role="group"
+                  aria-label="Account view mode"
+                >
                   <button
                     type="button"
-                    onClick={() => setDashboardTab('routing-balance')}
-                    className="text-[13px] font-semibold text-[#5A469B] hover:underline cursor-pointer whitespace-nowrap"
+                    onClick={() => setViewLayout('card')}
+                    aria-label="Standard view"
+                    title="Standard view"
+                    aria-pressed={viewLayout === 'card'}
+                    className={`p-1.5 rounded cursor-pointer transition-colors ${
+                      viewLayout === 'card'
+                        ? 'text-[#141414] bg-white border border-[#CFC9C4] shadow-2xs'
+                        : 'text-[#665E5C] hover:text-[#141414]'
+                    }`}
                   >
-                    View details ›
+                    <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true">
+                      <g fill="none" fillRule="evenodd">
+                        <path d="M7.5 3.5v5h11v-5h-11zM7.5 11.5v5h11v-5h-11z" stroke="currentColor" />
+                        <path fill="currentColor" d="M1 3h5v6H1zM1 11h5v6H1z" />
+                      </g>
+                    </svg>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setViewLayout('list')}
+                    aria-label="List view"
+                    title="List view"
+                    aria-pressed={viewLayout === 'list'}
+                    className={`p-1.5 rounded cursor-pointer transition-colors ${
+                      viewLayout === 'list'
+                        ? 'text-[#141414] bg-white border border-[#CFC9C4] shadow-2xs'
+                        : 'text-[#665E5C] hover:text-[#141414]'
+                    }`}
+                  >
+                    <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true">
+                      <path
+                        d="M1 3h18v2H1V3zm0 6h18v2H1V9zm0-3h18v2H1V6zm0 6h18v2H1v-2zm0 3h18v2H1v-2z"
+                        fill="currentColor"
+                        fillRule="evenodd"
+                      />
+                    </svg>
                   </button>
                 </div>
-                <div className="py-3 flex items-center justify-between gap-3">
-                  <div>
-                    <div className="font-semibold text-[#141414]">Statements &amp; Tax Documents</div>
-                    <div className="text-[12.5px] text-[#665E5C]">
-                      Paperless delivery enabled · PDF &amp; DOCX exports (Jan 2024 – Dec 2026)
-                    </div>
-                  </div>
+              </div>
+            </div>
+
+            {/* Customize Quick Bar */}
+            {customizeOpen && (
+              <div className="bg-white border border-[#DED9D5] rounded-md px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-[13px]">
+                <div className="flex flex-wrap items-center gap-4">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAccountOverlayTab('statements');
+                      setAccountOverlayOpen(true);
+                      setCustomizeOpen(false);
+                    }}
+                    className="inline-flex items-center gap-1.5 font-semibold text-[#5A469B] hover:underline cursor-pointer"
+                  >
+                    <FileText className="w-3.5 h-3.5" />
+                    Open Statements &amp; Documents
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onOpenModal('product-selector')}
+                    className="inline-flex items-center gap-1 font-semibold text-[#5A469B] hover:underline cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    Open another business account
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onExploreProducts}
+                    className="font-medium text-[#3B3331] hover:underline cursor-pointer"
+                  >
+                    Business Banking Home
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setCustomizeOpen(false)}
+                  className="text-[12px] font-semibold text-[#665E5C] hover:text-[#141414] cursor-pointer"
+                >
+                  Done
+                </button>
+              </div>
+            )}
+
+            {/* Error Banner */}
+            {loadError && (
+              <div
+                role="alert"
+                className="bg-white border border-[#D71E28]/40 rounded-md p-4 flex flex-wrap items-center justify-between gap-3 text-[13.5px] text-[#B31B24]"
+              >
+                <div className="flex items-center gap-2.5">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{loadError}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void loadData()}
+                  className="text-[13px] font-semibold text-[#5A469B] hover:underline cursor-pointer"
+                >
+                  Try again
+                </button>
+              </div>
+            )}
+
+            {/* ROUTING & BALANCE INFO TAB */}
+            {dashboardTab === 'routing-balance' && (
+              <div className="space-y-5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
                   <button
                     type="button"
                     onClick={() => setDashboardTab('overview')}
-                    className="text-[13px] font-semibold text-[#5A469B] hover:underline cursor-pointer whitespace-nowrap"
+                    className="inline-flex items-center gap-1.5 text-[13.5px] font-semibold text-[#5A469B] hover:underline cursor-pointer"
                   >
-                    Download ›
+                    <ChevronLeft className="w-4 h-4" />
+                    Back to Account Summary
                   </button>
-                </div>
-                <div className="py-3 flex items-center justify-between gap-3">
-                  <div>
-                    <div className="font-semibold text-[#141414]">Zelle® &amp; ACH Limits</div>
-                    <div className="text-[12.5px] text-[#665E5C]">
-                      Business Checking daily Zelle® limit: $7,500 · Wire limit: $250,000
+                  {depositAccounts.length > 0 && (
+                    <div className="flex items-center gap-2">
+                      <label
+                        htmlFor="routing-acc-select"
+                        className="text-[12.5px] font-semibold text-[#3B3331]"
+                      >
+                        Account:
+                      </label>
+                      <select
+                        id="routing-acc-select"
+                        value={routingAccount?.id ?? ''}
+                        onChange={(e) => setRoutingAccId(Number(e.target.value))}
+                        className="px-3 py-1.5 text-[13.5px] border border-[#C7C2BF] rounded-md bg-white text-[#141414]"
+                      >
+                        {depositAccounts.map((acc) => (
+                          <option key={acc.id} value={acc.id}>
+                            {acc.name} ({acc.mask})
+                          </option>
+                        ))}
+                      </select>
                     </div>
-                  </div>
-                  <span className="text-[12.5px] font-semibold text-emerald-700">Active</span>
-                </div>
-              </div>
-            </div>
-
-            <div className="bg-white rounded-xl p-6 border border-[#E5E0DC] space-y-4">
-              <div>
-                <h2 className="text-[19px] font-semibold text-[#141414]">
-                  Business Banker &amp; Products
-                </h2>
-                <p className="text-[13px] text-[#665E5C] mt-0.5">
-                  Expand your banking relationship or book time with a Seattle-area business specialist.
-                </p>
-              </div>
-              <div className="space-y-3">
-                <button
-                  type="button"
-                  onClick={() => onOpenModal('product-selector')}
-                  className="w-full text-left p-4 rounded-xl border border-[#E5E0DC] hover:border-[#5A469B]/50 hover:bg-[#FAF8FC] transition-colors cursor-pointer"
-                >
-                  <div className="font-semibold text-[#141414]">Open Additional Business Account</div>
-                  <div className="text-[12.5px] text-[#665E5C] mt-0.5">
-                    Add secondary checking, treasury savings, or BusinessLine® credit
-                  </div>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onOpenModal('appointment')}
-                  className="w-full text-left p-4 rounded-xl border border-[#E5E0DC] hover:border-[#5A469B]/50 hover:bg-[#FAF8FC] transition-colors cursor-pointer"
-                >
-                  <div className="font-semibold text-[#141414]">Schedule a Business Banker Visit</div>
-                  <div className="text-[12.5px] text-[#665E5C] mt-0.5">
-                    In-branch or virtual treasury &amp; cash management review
-                  </div>
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {dashboardTab === 'overview' && (
-          <>
-
-        {/* Account Cards Grid */}
-        {loading ? (
-          <div className="mt-6 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            {[1, 2, 3, 4].map((slot) => (
-              <div
-                key={slot}
-                className="bg-white rounded-xl p-5 border border-[#E5E0DC] h-[174px] animate-pulse"
-              >
-                <div className="h-3 w-20 bg-[#EAE5E1] rounded mb-3" />
-                <div className="h-4 w-40 bg-[#EAE5E1] rounded mb-4" />
-                <div className="h-7 w-32 bg-[#EAE5E1] rounded" />
-              </div>
-            ))}
-          </div>
-        ) : (
-          <div className="mt-6 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            {accounts.map((acc) => (
-              <div
-                key={acc.id}
-                onClick={() => setSelectedAccFilter(selectedAccFilter === acc.id ? 'all' : acc.id)}
-                role="button"
-                tabIndex={0}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    setSelectedAccFilter(selectedAccFilter === acc.id ? 'all' : acc.id);
-                  }
-                }}
-                className={`bg-white rounded-xl p-5 border transition-all cursor-pointer flex flex-col justify-between ${
-                  selectedAccFilter === acc.id
-                    ? 'border-[#D71E28] ring-2 ring-[#D71E28]/15'
-                    : 'border-[#E5E0DC] hover:border-[#B5AEA9]'
-                }`}
-              >
-                <div>
-                  <div className="flex items-center justify-between text-[#665E5C] mb-2">
-                    <span className="text-[12px] font-semibold uppercase tracking-wide">
-                      {acc.accountType === 'checking'
-                        ? 'Checking'
-                        : acc.accountType === 'savings'
-                        ? 'Savings'
-                        : acc.accountType === 'credit'
-                        ? 'Credit Card'
-                        : 'Line of Credit'}
-                    </span>
-                    {acc.accountType === 'credit' ? (
-                      <CreditCard className="w-4 h-4 text-[#D71E28]" />
-                    ) : acc.accountType === 'loc' ? (
-                      <Building2 className="w-4 h-4 text-[#5A469B]" />
-                    ) : (
-                      <Landmark className="w-4 h-4 text-[#3B3331]" />
-                    )}
-                  </div>
-                  <div className="text-[15px] font-semibold text-[#141414]">
-                    {acc.name}{' '}
-                    <span className="font-normal text-[#665E5C] tabular-nums">{acc.mask}</span>
-                  </div>
-                  <div className="text-[26px] font-bold text-[#141414] mt-2 tabular-nums">
-                    ${formatDollars(acc.balanceCents)}
-                  </div>
-                </div>
-                <div className="mt-4 pt-3 border-t border-[#F0ECE9] text-[12px] flex items-end justify-between gap-2">
-                  <div>
-                    <div className="text-[#665E5C]">{acc.detailLabel}</div>
-                    <div className="font-semibold text-[#5A469B] mt-0.5">{acc.detailValue}</div>
-                  </div>
-                  {(acc.accountType === 'checking' || acc.accountType === 'savings') && (
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setRoutingAccId(acc.id);
-                        setDashboardTab('routing-balance');
-                      }}
-                      className="text-[11.5px] font-semibold text-[#5A469B] hover:underline cursor-pointer whitespace-nowrap"
-                    >
-                      Routing &amp; info ›
-                    </button>
                   )}
                 </div>
-              </div>
-            ))}
-          </div>
-        )}
 
-        {/* Statements & Documents Center (Jan 2024 – Dec 2026) */}
-        <div className="mt-6 bg-white rounded-xl border border-[#E5E0DC] overflow-hidden">
-          <div className="px-5 py-4 border-b border-[#EFEAE6] flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <div className="flex items-center gap-2">
-                <FileText className="w-4 h-4 text-[#D71E28]" />
-                <h2 className="text-[18px] font-semibold text-[#141414]">
-                  Statements &amp; Documents
-                </h2>
-              </div>
-              <p className="text-[12.5px] text-[#665E5C] mt-0.5">
-                Generate official PDF and Word (.docx) business account statements from January 2024 through December 7, 2026.
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => handleApplyPreset('all')}
-                className={`px-3 py-1.5 text-[12px] font-semibold rounded-md border transition-colors cursor-pointer ${
-                  stmtMode === 'range' && stmtStartMonth === '2024-01' && stmtEndMonth === '2026-12'
-                    ? 'bg-[#3B3331] text-white border-[#3B3331]'
-                    : 'bg-white text-[#3B3331] border-[#D7D2CE] hover:bg-[#F6F4F2]'
-                }`}
-              >
-                Jan 2024 – Present
-              </button>
-              <button
-                type="button"
-                onClick={() => handleApplyPreset('2026')}
-                className={`px-3 py-1.5 text-[12px] font-semibold rounded-md border transition-colors cursor-pointer ${
-                  stmtMode === 'range' && stmtStartMonth === '2026-01' && stmtEndMonth === '2026-12'
-                    ? 'bg-[#3B3331] text-white border-[#3B3331]'
-                    : 'bg-white text-[#3B3331] border-[#D7D2CE] hover:bg-[#F6F4F2]'
-                }`}
-              >
-                FY 2026
-              </button>
-              <button
-                type="button"
-                onClick={() => handleApplyPreset('2025')}
-                className={`px-3 py-1.5 text-[12px] font-semibold rounded-md border transition-colors cursor-pointer ${
-                  stmtMode === 'range' && stmtStartMonth === '2025-01' && stmtEndMonth === '2025-12'
-                    ? 'bg-[#3B3331] text-white border-[#3B3331]'
-                    : 'bg-white text-[#3B3331] border-[#D7D2CE] hover:bg-[#F6F4F2]'
-                }`}
-              >
-                FY 2025
-              </button>
-              <button
-                type="button"
-                onClick={() => handleApplyPreset('2024')}
-                className={`px-3 py-1.5 text-[12px] font-semibold rounded-md border transition-colors cursor-pointer ${
-                  stmtMode === 'range' && stmtStartMonth === '2024-01' && stmtEndMonth === '2024-12'
-                    ? 'bg-[#3B3331] text-white border-[#3B3331]'
-                    : 'bg-white text-[#3B3331] border-[#D7D2CE] hover:bg-[#F6F4F2]'
-                }`}
-              >
-                FY 2024
-              </button>
-            </div>
-          </div>
+                {loading || !routingAccount ? (
+                  <div className="bg-white rounded-md p-6 border border-[#DED9D5] h-64 animate-pulse" />
+                ) : (
+                  <>
+                    <section>
+                      <div className="flex items-center justify-between mb-2.5 px-0.5">
+                        <h2 className="text-[20px] font-light text-[#141414] tracking-[-0.01em]">
+                          Account info
+                        </h2>
+                        <span className="text-[12.5px] font-medium text-[#665E5C]">
+                          {routingAccount.name} ({routingAccount.mask})
+                        </span>
+                      </div>
+                      <div className="bg-white rounded-md border border-[#DED9D5] divide-y divide-[#EFEAE6]">
+                        <div className="px-5 py-4 flex flex-wrap items-center justify-between gap-3">
+                          <span className="text-[14.5px] font-semibold text-[#141414]">
+                            Account number
+                          </span>
+                          <div className="flex items-center gap-2.5">
+                            <span className="text-[15px] font-semibold text-[#141414] tabular-nums tracking-wide">
+                              {routingAccount.accountNumber
+                                ? showFullAccountNum
+                                  ? routingAccount.accountNumber
+                                  : `••••••${routingAccount.accountNumber.slice(-4)}`
+                                : routingAccount.mask}
+                            </span>
+                            {routingAccount.accountNumber && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => setShowFullAccountNum((prev) => !prev)}
+                                  aria-label={
+                                    showFullAccountNum ? 'Hide account number' : 'Show account number'
+                                  }
+                                  className="p-1.5 rounded text-[#665E5C] hover:text-[#141414] hover:bg-[#F4F0ED] cursor-pointer"
+                                >
+                                  {showFullAccountNum ? (
+                                    <EyeOff className="w-4 h-4" />
+                                  ) : (
+                                    <Eye className="w-4 h-4" />
+                                  )}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void handleCopyDetail('acct-num', routingAccount.accountNumber!)
+                                  }
+                                  aria-label="Copy account number"
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#E5E0DC] text-[12px] font-semibold text-[#3B3331] hover:bg-[#F4F0ED] cursor-pointer"
+                                >
+                                  {copiedField === 'acct-num' ? (
+                                    <>
+                                      <Check className="w-3.5 h-3.5 text-emerald-700" />
+                                      Copied
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Copy className="w-3.5 h-3.5" />
+                                      Copy
+                                    </>
+                                  )}
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        </div>
 
-          <div className="p-5">
-            <div className="grid grid-cols-1 md:grid-cols-12 gap-3.5 items-end">
-              <div className="md:col-span-3">
-                <label className="block text-[12px] font-semibold text-[#3B3331] mb-1">
-                  Account
-                </label>
-                <select
-                  value={stmtAccountId === 'all' ? 'all' : String(stmtAccountId)}
-                  onChange={(e) =>
-                    setStmtAccountId(e.target.value === 'all' ? 'all' : Number(e.target.value))
-                  }
-                  className="w-full px-3 py-2 text-[13.5px] border border-[#C7C2BF] rounded-lg bg-white text-[#141414]"
-                >
-                  {accounts.map((acc) => (
-                    <option key={acc.id} value={acc.id}>
-                      {acc.name} ({acc.mask})
-                    </option>
-                  ))}
-                  <option value="all">Combined Deposit Accounts</option>
-                </select>
-              </div>
+                        <div className="px-5 py-4 space-y-3">
+                          <h3 className="text-[14.5px] font-semibold text-[#141414]">
+                            Routing numbers
+                          </h3>
 
-              <div className="md:col-span-2">
-                <label className="block text-[12px] font-semibold text-[#3B3331] mb-1">
-                  Statement Type
-                </label>
-                <div className="flex p-0.5 bg-[#F4F0ED] rounded-lg border border-[#E5E0DC]">
-                  <button
-                    type="button"
-                    onClick={() => setStmtMode('range')}
-                    className={`flex-1 py-1.5 text-[12.5px] font-semibold rounded-md cursor-pointer transition-colors ${
-                      stmtMode === 'range'
-                        ? 'bg-white text-[#141414] shadow-xs'
-                        : 'text-[#665E5C]'
-                    }`}
-                  >
-                    Range
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setStmtMode('monthly')}
-                    className={`flex-1 py-1.5 text-[12.5px] font-semibold rounded-md cursor-pointer transition-colors ${
-                      stmtMode === 'monthly'
-                        ? 'bg-white text-[#141414] shadow-xs'
-                        : 'text-[#665E5C]'
-                    }`}
-                  >
-                    Monthly
-                  </button>
-                </div>
-              </div>
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-[14px]">
+                            <span className="text-[#3B3331]">
+                              Direct deposit &amp; electronic payments
+                            </span>
+                            <div className="flex items-center gap-2">
+                              <span className="font-medium text-[#141414] tabular-nums">
+                                {routingAccount.achRoutingNumber || 'Unavailable'}
+                              </span>
+                              {routingAccount.achRoutingNumber && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void handleCopyDetail('ach', routingAccount.achRoutingNumber!)
+                                  }
+                                  aria-label="Copy direct deposit routing number"
+                                  className="p-1.5 rounded text-[#665E5C] hover:text-[#141414] hover:bg-[#F4F0ED] cursor-pointer"
+                                >
+                                  {copiedField === 'ach' ? (
+                                    <Check className="w-3.5 h-3.5 text-emerald-700" />
+                                  ) : (
+                                    <Copy className="w-3.5 h-3.5" />
+                                  )}
+                                </button>
+                              )}
+                            </div>
+                          </div>
 
-              {stmtMode === 'monthly' ? (
-                <div className="md:col-span-3">
-                  <label className="block text-[12px] font-semibold text-[#3B3331] mb-1">
-                    Statement Month
-                  </label>
-                  <select
-                    value={stmtSingleMonth}
-                    onChange={(e) => setStmtSingleMonth(e.target.value)}
-                    className="w-full px-3 py-2 text-[13.5px] border border-[#C7C2BF] rounded-lg bg-white text-[#141414]"
-                  >
-                    {MONTHS_DESC.map((m) => (
-                      <option key={m.monthKey} value={m.monthKey}>
-                        {m.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              ) : (
-                <>
-                  <div className="md:col-span-2">
-                    <label className="block text-[12px] font-semibold text-[#3B3331] mb-1">
-                      From Month
-                    </label>
-                    <select
-                      value={stmtStartMonth}
-                      onChange={(e) => setStmtStartMonth(e.target.value)}
-                      className="w-full px-2.5 py-2 text-[13.5px] border border-[#C7C2BF] rounded-lg bg-white text-[#141414]"
-                    >
-                      {STATEMENT_MONTH_OPTIONS.map((m) => (
-                        <option key={m.monthKey} value={m.monthKey}>
-                          {m.shortLabel}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="md:col-span-2">
-                    <label className="block text-[12px] font-semibold text-[#3B3331] mb-1">
-                      To Month
-                    </label>
-                    <select
-                      value={stmtEndMonth}
-                      onChange={(e) => setStmtEndMonth(e.target.value)}
-                      className="w-full px-2.5 py-2 text-[13.5px] border border-[#C7C2BF] rounded-lg bg-white text-[#141414]"
-                    >
-                      {MONTHS_DESC.map((m) => (
-                        <option key={m.monthKey} value={m.monthKey}>
-                          {m.shortLabel}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </>
-              )}
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-[14px]">
+                            <span className="text-[#3B3331]">Domestic wire transfers</span>
+                            <div className="flex items-center gap-2">
+                              <span className="font-medium text-[#141414] tabular-nums">
+                                {routingAccount.domesticWireRoutingNumber || 'Unavailable'}
+                              </span>
+                              {routingAccount.domesticWireRoutingNumber && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void handleCopyDetail(
+                                      'dom-wire',
+                                      routingAccount.domesticWireRoutingNumber!
+                                    )
+                                  }
+                                  aria-label="Copy domestic wire routing number"
+                                  className="p-1.5 rounded text-[#665E5C] hover:text-[#141414] hover:bg-[#F4F0ED] cursor-pointer"
+                                >
+                                  {copiedField === 'dom-wire' ? (
+                                    <Check className="w-3.5 h-3.5 text-emerald-700" />
+                                  ) : (
+                                    <Copy className="w-3.5 h-3.5" />
+                                  )}
+                                </button>
+                              )}
+                            </div>
+                          </div>
 
-              <div className={stmtMode === 'monthly' ? 'md:col-span-4 flex flex-wrap gap-2' : 'md:col-span-3 flex flex-wrap gap-2'}>
-                <button
-                  type="button"
-                  disabled={loading || exportingFormat !== null}
-                  onClick={handleExportPdf}
-                  className="flex-1 inline-flex items-center justify-center gap-1.5 bg-[#D71E28] hover:bg-[#B31B24] disabled:opacity-60 text-white text-[13px] font-semibold px-4 py-2 rounded-full transition-colors cursor-pointer whitespace-nowrap"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  {exportingFormat === 'pdf' ? 'Building PDF...' : 'Export PDF'}
-                </button>
-                <button
-                  type="button"
-                  disabled={loading || exportingFormat !== null}
-                  onClick={() => void handleExportDocx()}
-                  className="flex-1 inline-flex items-center justify-center gap-1.5 bg-[#3B3331] hover:bg-[#141414] disabled:opacity-60 text-white text-[13px] font-semibold px-4 py-2 rounded-full transition-colors cursor-pointer whitespace-nowrap"
-                >
-                  <FileText className="w-3.5 h-3.5" />
-                  {exportingFormat === 'docx' ? 'Building DOCX...' : 'Export DOCX'}
-                </button>
-              </div>
-            </div>
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-[14px]">
+                            <span className="text-[#3B3331]">International wire transfers</span>
+                            <div className="flex items-center gap-2">
+                              <span className="font-medium text-[#141414] tabular-nums">
+                                {routingAccount.internationalSwiftCode || 'Unavailable'}
+                              </span>
+                              {routingAccount.internationalSwiftCode && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void handleCopyDetail(
+                                      'intl-swift',
+                                      routingAccount.internationalSwiftCode!
+                                    )
+                                  }
+                                  aria-label="Copy SWIFT code"
+                                  className="p-1.5 rounded text-[#665E5C] hover:text-[#141414] hover:bg-[#F4F0ED] cursor-pointer"
+                                >
+                                  {copiedField === 'intl-swift' ? (
+                                    <Check className="w-3.5 h-3.5 text-emerald-700" />
+                                  ) : (
+                                    <Copy className="w-3.5 h-3.5" />
+                                  )}
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    </section>
 
-            {/* Live Statement Preview Metrics */}
-            <div className="mt-4 pt-4 border-t border-[#F0ECE9] grid grid-cols-2 sm:grid-cols-5 gap-3">
-              <div className="bg-[#FAF8F7] rounded-lg px-3.5 py-2.5 border border-[#EFEAE6]">
-                <div className="text-[11px] font-semibold uppercase tracking-wide text-[#665E5C]">
-                  Beginning Bal.
-                </div>
-                <div className="text-[16px] font-bold text-[#141414] mt-0.5 tabular-nums">
-                  {formatCurrencyCents(statementModel.beginningBalanceCents)}
-                </div>
-              </div>
-              <div className="bg-[#FAF8F7] rounded-lg px-3.5 py-2.5 border border-[#EFEAE6]">
-                <div className="text-[11px] font-semibold uppercase tracking-wide text-[#665E5C]">
-                  Deposits ({statementModel.depositCount})
-                </div>
-                <div className="text-[16px] font-bold text-emerald-700 mt-0.5 tabular-nums">
-                  +{formatCurrencyCents(statementModel.totalDepositsCents)}
-                </div>
-              </div>
-              <div className="bg-[#FAF8F7] rounded-lg px-3.5 py-2.5 border border-[#EFEAE6]">
-                <div className="text-[11px] font-semibold uppercase tracking-wide text-[#665E5C]">
-                  Withdrawals ({statementModel.withdrawalCount})
-                </div>
-                <div className="text-[16px] font-bold text-[#141414] mt-0.5 tabular-nums">
-                  -{formatCurrencyCents(statementModel.totalWithdrawalsCents)}
-                </div>
-              </div>
-              <div className="bg-[#FAF8F7] rounded-lg px-3.5 py-2.5 border border-[#EFEAE6]">
-                <div className="text-[11px] font-semibold uppercase tracking-wide text-[#665E5C]">
-                  Ending Balance
-                </div>
-                <div className="text-[16px] font-bold text-[#B31B24] mt-0.5 tabular-nums">
-                  {formatCurrencyCents(statementModel.endingBalanceCents)}
-                </div>
-              </div>
-              <div className="bg-[#FAF8F7] rounded-lg px-3.5 py-2.5 border border-[#EFEAE6] col-span-2 sm:col-span-1">
-                <div className="text-[11px] font-semibold uppercase tracking-wide text-[#665E5C]">
-                  Statement Scope
-                </div>
-                <div className="text-[13px] font-semibold text-[#3B3331] mt-1 tabular-nums">
-                  {statementModel.rows.length} txns · {statementModel.monthlyRollup.length}{' '}
-                  {statementModel.monthlyRollup.length === 1 ? 'month' : 'months'}
-                </div>
-              </div>
-            </div>
+                    <section>
+                      <h2 className="text-[20px] font-light text-[#141414] tracking-[-0.01em] mb-2.5 px-0.5">
+                        Balance info
+                      </h2>
+                      <div className="bg-white rounded-md border border-[#DED9D5] p-5 space-y-3">
+                        <div className="flex items-center justify-between gap-3 text-[14px]">
+                          <span className="inline-flex items-center gap-1.5 text-[#3B3331]">
+                            Current posted balance
+                            <Info className="w-3.5 h-3.5 text-[#665E5C]" />
+                          </span>
+                          <span className="font-medium text-[#141414] tabular-nums">
+                            ${formatDollars(routingAccount.balanceCents)}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-3 text-[14px]">
+                          <span className="text-[#3B3331]">Pending withdrawals/debits</span>
+                          <span className="font-medium text-[#141414] tabular-nums">$0.00</span>
+                        </div>
+                        <div className="flex items-center justify-between gap-3 text-[14px]">
+                          <span className="text-[#3B3331]">Pending deposits/credits</span>
+                          <span className="font-medium text-[#141414] tabular-nums">$0.00</span>
+                        </div>
+                        <div className="pt-3 border-t border-[#EAE5E1] flex items-center justify-between gap-3 text-[14.5px]">
+                          <span className="inline-flex items-center gap-1.5 font-semibold text-[#141414]">
+                            Available balance
+                            <Info className="w-3.5 h-3.5 text-[#665E5C]" />
+                          </span>
+                          <span className="font-bold text-[#141414] tabular-nums">
+                            ${formatDollars(routingAccount.availableCents)}
+                          </span>
+                        </div>
+                      </div>
+                    </section>
 
-            {exportNotice && (
-              <div className="mt-3 p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-[12.5px] flex items-center gap-2">
-                <CheckCircle2 className="w-4 h-4 shrink-0" />
-                <span>{exportNotice}</span>
+                    <section>
+                      <h2 className="text-[20px] font-light text-[#141414] tracking-[-0.01em] mb-2.5 px-0.5">
+                        Interest
+                      </h2>
+                      <div className="bg-white rounded-md border border-[#DED9D5] p-5 space-y-2.5 text-[14px]">
+                        <div className="flex items-center justify-between">
+                          <span className="text-[#3B3331]">Annual Percentage Yield (APY)</span>
+                          <span className="font-medium text-[#141414] tabular-nums">0.00%</span>
+                        </div>
+                        <div className="flex items-center justify-between">
+                          <span className="text-[#3B3331]">Interest paid year-to-date</span>
+                          <span className="font-medium text-[#141414] tabular-nums">$0.00</span>
+                        </div>
+                        <div className="flex items-center justify-between">
+                          <span className="text-[#3B3331]">Interest paid last year</span>
+                          <span className="font-medium text-[#141414] tabular-nums">$0.00</span>
+                        </div>
+                      </div>
+                    </section>
+                  </>
+                )}
               </div>
             )}
-          </div>
-        </div>
 
-        {/* Main Workspace: Quick Payments/Transfers + Transactions */}
-        <div className="mt-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
-          {/* Left Column: Zelle, Internal Transfers, and Pay Card */}
-          <div className="lg:col-span-4 space-y-5">
-            <div className="bg-white rounded-xl p-5 border border-[#E5E0DC]">
-              <div className="flex items-center gap-1 p-1 bg-[#F4F0ED] rounded-lg mb-4">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setActiveAction('zelle');
-                    setFeedback('');
-                    setActionError(null);
-                  }}
-                  className={`flex-1 py-2 text-[13px] font-semibold rounded-md transition-colors cursor-pointer inline-flex items-center justify-center gap-1.5 whitespace-nowrap ${
-                    activeAction === 'zelle'
-                      ? 'bg-white text-[#6D1ED4] shadow-xs'
-                      : 'text-[#3B3331]'
-                  }`}
+            {/* BROKERAGE & ADVISORS TAB (#/services/home/brokerage) */}
+            {dashboardTab === 'brokerage' && (
+              <BrokerageWorkspace
+                username={username}
+                userEmail={user?.email || 'companyaretail@gmail.com'}
+                checkingMask={checkingAccount?.mask}
+                checkingBalanceFormatted={formatDollars(
+                  checkingAccount?.availableCents ?? 0
+                )}
+                applications={applications}
+                onBackToAccountSummary={() => setDashboardTab('overview')}
+                onApplicationSaved={() => void loadData()}
+              />
+            )}
+
+            {/* MANAGE TAB */}
+            {dashboardTab === 'manage' && (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                <div className="bg-white rounded-md p-5 border border-[#DED9D5] space-y-4">
+                  <div>
+                    <h2 className="text-[18px] font-semibold text-[#141414]">
+                      Account Preferences &amp; Controls
+                    </h2>
+                    <p className="text-[12.5px] text-[#665E5C] mt-0.5">
+                      Manage deposit instructions, mobile alerts, and electronic statements for A1 Retail Sneaker Company.
+                    </p>
+                  </div>
+                  <div className="divide-y divide-[#F0ECE9] text-[13.5px]">
+                    <div className="py-3 flex items-center justify-between gap-3">
+                      <div>
+                        <div className="font-semibold text-[#141414]">
+                          Direct Deposit &amp; Wire Instructions
+                        </div>
+                        <div className="text-[12px] text-[#665E5C]">
+                          View account number ({checkingAccount?.mask}) and routing numbers
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setDashboardTab('routing-balance')}
+                        className="text-[12.5px] font-semibold text-[#5A469B] hover:underline cursor-pointer whitespace-nowrap"
+                      >
+                        View details ›
+                      </button>
+                    </div>
+                    <div className="py-3 flex items-center justify-between gap-3">
+                      <div>
+                        <div className="font-semibold text-[#141414]">
+                          Statements &amp; Tax Documents
+                        </div>
+                        <div className="text-[12px] text-[#665E5C]">
+                          Paperless statements active · {ACCOUNT_OPEN_DATE_LABEL} – {todayLongLabel}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (checkingAccount) setStmtAccountId(checkingAccount.id);
+                          setAccountOverlayTab('statements');
+                          setAccountOverlayOpen(true);
+                        }}
+                        className="text-[12.5px] font-semibold text-[#5A469B] hover:underline cursor-pointer whitespace-nowrap"
+                      >
+                        Statements &amp; Docs ›
+                      </button>
+                    </div>
+                    <div className="py-3 flex items-center justify-between gap-3">
+                      <div>
+                        <div className="font-semibold text-[#141414]">
+                          Mobile Number &amp; Security Alerts
+                        </div>
+                        <div className="text-[12px] text-[#665E5C]">
+                          2-Step Verification and real-time deposit alerts enabled
+                        </div>
+                      </div>
+                      <span className="text-[12px] font-semibold text-emerald-700">Verified</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="bg-white rounded-md p-5 border border-[#DED9D5] space-y-3">
+                  <div>
+                    <h2 className="text-[18px] font-semibold text-[#141414]">
+                      Business Banker &amp; Services
+                    </h2>
+                    <p className="text-[12.5px] text-[#665E5C] mt-0.5">
+                      Manage your Initiate Business Checking account or speak with a Seattle-area small business specialist.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setDashboardTab('brokerage')}
+                    className="w-full text-left p-3.5 rounded-md border border-[#E5E0DC] hover:border-[#5A469B]/50 hover:bg-[#FAF8FC] transition-colors cursor-pointer"
+                  >
+                    <div className="font-semibold text-[14px] text-[#141414]">
+                      Brokerage &amp; Cash Sweep (WellsTrade®)
+                    </div>
+                    <div className="text-[12px] text-[#665E5C] mt-0.5">
+                      Set up Wells Fargo Advisors or WellsTrade® brokerage linked to checking
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onOpenModal('appointment')}
+                    className="w-full text-left p-3.5 rounded-md border border-[#E5E0DC] hover:border-[#5A469B]/50 hover:bg-[#FAF8FC] transition-colors cursor-pointer"
+                  >
+                    <div className="font-semibold text-[14px] text-[#141414]">
+                      Schedule a Business Banker Visit
+                    </div>
+                    <div className="text-[12px] text-[#665E5C] mt-0.5">
+                      In-branch or virtual cash management &amp; account setup review
+                    </div>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* OVERVIEW TAB (Exact Account Summary PDF Layout + Statements + Ledger) */}
+            {dashboardTab === 'overview' && (
+              <>
+                {/* Account Card(s) */}
+                {loading ? (
+                  <div className="bg-white border border-[#DED9D5] rounded-md p-6 h-[196px] animate-pulse">
+                    <div className="h-5 w-48 bg-[#EAE5E1] rounded mb-3" />
+                    <div className="h-4 w-24 bg-[#EAE5E1] rounded mb-6" />
+                    <div className="h-16 w-full bg-[#F5F2F0] rounded" />
+                  </div>
+                ) : (
+                  <div className="space-y-4" ref={menuContainerRef}>
+                    {checkingAccounts.map((acc) => {
+                      const isMenuOpen = openMenuAccountId === acc.id;
+                      const isSelected = selectedAccFilter === acc.id;
+
+                      if (viewLayout === 'list') {
+                        return (
+                          <div
+                            key={acc.id}
+                            className={`bg-white border rounded-md px-5 py-4 flex flex-wrap items-center justify-between gap-4 ${
+                              isSelected ? 'border-[#B31B24]' : 'border-[#DED9D5]'
+                            }`}
+                          >
+                            <div className="flex items-center gap-3.5">
+                              <div className="w-9 h-9 rounded bg-[#F5F2F0] border border-[#E5E0DC] flex items-center justify-center text-[#8B7E78] shrink-0">
+                                <Landmark className="w-4 h-4" />
+                              </div>
+                              <div>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setRoutingAccId(acc.id);
+                                    setDashboardTab('routing-balance');
+                                  }}
+                                  className="text-[16px] font-semibold text-[#B31B24] hover:underline cursor-pointer text-left"
+                                >
+                                  {acc.name}
+                                </button>
+                                <div className="text-[12.5px] text-[#665E5C] tabular-nums">
+                                  {acc.mask} · {acc.detailLabel}: {acc.detailValue}
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-5">
+                              <div className="text-right">
+                                <div className="text-[20px] font-normal text-[#141414] tabular-nums">
+                                  ${formatDollars(acc.availableCents)}
+                                </div>
+                                <div className="text-[11.5px] text-[#665E5C]">Available balance</div>
+                              </div>
+                              <div className="flex items-center gap-3">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setStmtAccountId(acc.id);
+                                    setRoutingAccId(acc.id);
+                                    setAccountOverlayTab('statements');
+                                    setAccountOverlayOpen(true);
+                                  }}
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded border border-[#D7D2CE] bg-[#FAF9F8] hover:bg-[#F2EEEC] text-[12px] font-semibold text-[#3A2875] cursor-pointer whitespace-nowrap"
+                                >
+                                  <FileText className="w-3.5 h-3.5 text-[#D71E28]" />
+                                  Statements &amp; Docs
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setRoutingAccId(acc.id);
+                                    setDashboardTab('routing-balance');
+                                  }}
+                                  className="text-[12.5px] font-semibold text-[#3A2875] hover:underline cursor-pointer whitespace-nowrap"
+                                >
+                                  Routing &amp; info ›
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      }
+
+                      return (
+                        <div
+                          key={acc.id}
+                          className={`bg-white border rounded-md shadow-xs overflow-visible flex transition-colors ${
+                            isSelected ? 'border-[#B31B24]' : 'border-[#DED9D5]'
+                          }`}
+                        >
+                          {/* Main Account Card Body matching Wells Fargo AccountTile */}
+                          <div className="flex-1 p-5 sm:p-6 min-w-0">
+                            <div className="flex flex-wrap items-start justify-between gap-4">
+                              <div className="flex items-start gap-3">
+                                <div className="mt-0.5 shrink-0" aria-hidden="true">
+                                  <svg width="42" height="34" viewBox="0 0 42 34">
+                                    <g>
+                                      <path
+                                        fill="#D3D3D3"
+                                        d="M0,4.5v20h4v3.817c0,1.231,0.56,1.996,1.461,1.996h16.762c0.963,0,1.776-0.914,1.776-1.996V24.5h18v-20H0z M3,6.5h16v2.062H3V6.5z M3,12.5v-2h11v2H3z M23.25,28.5c0,0.406-0.421,1.062-1.026,1.062H5.461c-0.642,0-0.711-0.871-0.711-1.246V17.064c0-0.924,0.718-1.001,1.062-1.001h16.411c0.614,0,1.026,0.402,1.026,1.185V28.5z M34.5,18.668v1.894H33v-1.786c-1.011-0.026-1.663-0.301-2.237-0.608l0.446-1.722c0.634,0.336,1.526,0.641,2.506,0.638c0.86-0.003,1.462-0.343,1.46-0.917c-0.002-0.559-0.502-0.909-1.619-1.273c-1.616-0.523-2.905-1.255-2.911-2.681C30.641,10.906,31.5,9.889,33,9.589V8.193l1.5-0.005v1.293c1.5,0.027,1.867,0.244,2.38,0.478l-0.36,1.663c-0.378-0.175-1.045-0.511-2.131-0.507c-0.98,0.003-1.274,0.431-1.272,0.843c0.001,0.471,0.541,0.792,1.826,1.243c1.812,0.611,2.372,1.417,2.377,2.755C37.324,17.262,36.75,18.368,34.5,18.668z"
+                                      />
+                                      <rect x="18" y="24.5" fill="#D3D3D3" width="3" height="2" />
+                                      <rect x="6" y="24.5" fill="#D3D3D3" width="10" height="1" />
+                                    </g>
+                                  </svg>
+                                </div>
+                                <div>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setRoutingAccId(acc.id);
+                                      setDashboardTab('routing-balance');
+                                    }}
+                                    className="text-left text-[17.5px] font-semibold text-[#B31B24] hover:underline leading-snug cursor-pointer"
+                                  >
+                                    {acc.name}
+                                  </button>
+                                  <div className="text-[12.5px] text-[#665E5C] mt-0.5 tabular-nums">
+                                    {acc.mask}
+                                  </div>
+                                </div>
+                              </div>
+
+                              <div className="text-right ml-auto">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setRoutingAccId(acc.id);
+                                    setDashboardTab('routing-balance');
+                                  }}
+                                  className="text-[25px] font-normal text-[#141414] leading-tight tabular-nums hover:underline cursor-pointer"
+                                >
+                                  <sup className="text-[14px] align-super mr-0.5">$</sup>
+                                  {formatDollars(acc.availableCents)}
+                                </button>
+                                <div className="text-[12px] text-[#665E5C] mt-0.5">
+                                  Available balance
+                                </div>
+                              </div>
+                            </div>
+
+                            {/* Established Account Footer Strip with Account & Statements Overlay Button */}
+                            <div className="mt-5 pt-4 border-t border-[#EFEAE6] flex flex-wrap items-center justify-between gap-3">
+                              <div className="flex items-center gap-2 text-[12.5px] text-[#3B3331]">
+                                <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+                                <span>
+                                  <strong className="font-semibold text-[#141414]">A1 Retail Company LLC</strong> · Paperless statements active · Live through {todayLongLabel}
+                                </span>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-2.5">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setStmtAccountId(acc.id);
+                                    setRoutingAccId(acc.id);
+                                    setAccountOverlayTab('statements');
+                                    setAccountOverlayOpen(true);
+                                  }}
+                                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded border border-[#CFC9C4] bg-[#FAF9F8] hover:bg-[#F1ECE9] text-[12.5px] font-semibold text-[#3A2875] transition-colors cursor-pointer whitespace-nowrap"
+                                >
+                                  <FileText className="w-3.5 h-3.5 text-[#D71E28]" />
+                                  Statements &amp; Documents
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setStmtAccountId(acc.id);
+                                    setRoutingAccId(acc.id);
+                                    setAccountOverlayTab('account-info');
+                                    setAccountOverlayOpen(true);
+                                  }}
+                                  className="inline-flex items-center gap-1 text-[12.5px] font-semibold text-[#3A2875] hover:underline cursor-pointer whitespace-nowrap px-1.5 py-1"
+                                >
+                                  Account Overlay →
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* Dark Charcoal Vertical Action Strip (⋮) matching AccountSummary */}
+                          <div className="w-9 bg-[#524B47] hover:bg-[#433D3A] transition-colors flex items-center justify-center relative shrink-0 rounded-r-md">
+                            <button
+                              type="button"
+                              aria-label={`Common tasks for ${acc.name} ending with ${acc.mask}`}
+                              aria-expanded={isMenuOpen}
+                              onClick={() =>
+                                setOpenMenuAccountId((curr) => (curr === acc.id ? null : acc.id))
+                              }
+                              className="w-full h-full flex items-center justify-center text-white cursor-pointer"
+                            >
+                              <svg width="4" height="20" viewBox="0 0 4 20" fill="currentColor" aria-hidden="true">
+                                <circle cx="2" cy="2" r="2" />
+                                <circle cx="2" cy="10" r="2" />
+                                <circle cx="2" cy="18" r="2" />
+                              </svg>
+                            </button>
+
+                            {isMenuOpen && (
+                              <div className="absolute right-10 top-3 w-60 bg-white border border-[#DED9D5] rounded-md shadow-lg py-1.5 z-30 text-[13px]">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setOpenMenuAccountId(null);
+                                    setStmtAccountId(acc.id);
+                                    setRoutingAccId(acc.id);
+                                    setAccountOverlayTab('statements');
+                                    setAccountOverlayOpen(true);
+                                  }}
+                                  className="w-full text-left px-3.5 py-2 text-[#141414] hover:bg-[#F4F0ED] cursor-pointer font-semibold"
+                                >
+                                  Statements &amp; Documents
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setOpenMenuAccountId(null);
+                                    setRoutingAccId(acc.id);
+                                    setAccountOverlayTab('account-info');
+                                    setAccountOverlayOpen(true);
+                                  }}
+                                  className="w-full text-left px-3.5 py-2 text-[#141414] hover:bg-[#F4F0ED] cursor-pointer"
+                                >
+                                  Account &amp; routing overlay
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setOpenMenuAccountId(null);
+                                    setRoutingAccId(acc.id);
+                                    setDashboardTab('routing-balance');
+                                  }}
+                                  className="w-full text-left px-3.5 py-2 text-[#141414] hover:bg-[#F4F0ED] cursor-pointer"
+                                >
+                                  Routing &amp; balance info
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setOpenMenuAccountId(null);
+                                    setDashboardTab('manage');
+                                  }}
+                                  className="w-full text-left px-3.5 py-2 text-[#141414] hover:bg-[#F4F0ED] cursor-pointer"
+                                >
+                                  Manage account settings
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setOpenMenuAccountId(null);
+                                    setStmtAccountId(acc.id);
+                                    handleExportPdf();
+                                  }}
+                                  className="w-full text-left px-3.5 py-2 text-[#141414] hover:bg-[#F4F0ED] cursor-pointer"
+                                >
+                                  Quick download (PDF)
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setOpenMenuAccountId(null);
+                                    setSelectedAccFilter((curr) =>
+                                      curr === acc.id ? 'all' : acc.id
+                                    );
+                                  }}
+                                  className="w-full text-left px-3.5 py-2 text-[#3A2875] hover:bg-[#F4F0ED] cursor-pointer"
+                                >
+                                  {isSelected ? 'Show all activity' : 'Filter activity to this account'}
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {/* Account Activity Ledger (Dec 10, 2026 – Present) */}
+                <div
+                  ref={activitySectionRef}
+                  className="bg-white rounded-md p-5 border border-[#DED9D5]"
                 >
-                  <Send className="w-3.5 h-3.5" />
-                  Zelle®
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setActiveAction('transfer');
-                    setFeedback('');
-                    setActionError(null);
-                  }}
-                  className={`flex-1 py-2 text-[13px] font-semibold rounded-md transition-colors cursor-pointer inline-flex items-center justify-center gap-1.5 whitespace-nowrap ${
-                    activeAction === 'transfer'
-                      ? 'bg-white text-[#141414] shadow-xs'
-                      : 'text-[#3B3331]'
-                  }`}
-                >
-                  <ArrowLeftRight className="w-3.5 h-3.5" />
-                  Transfer
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setActiveAction('card');
-                    setFeedback('');
-                    setActionError(null);
-                  }}
-                  className={`flex-1 py-2 text-[13px] font-semibold rounded-md transition-colors cursor-pointer inline-flex items-center justify-center gap-1.5 whitespace-nowrap ${
-                    activeAction === 'card'
-                      ? 'bg-white text-[#D71E28] shadow-xs'
-                      : 'text-[#3B3331]'
-                  }`}
-                >
-                  <CreditCard className="w-3.5 h-3.5" />
-                  Pay Card
-                </button>
+                  <div className="flex flex-wrap items-start justify-between gap-3 mb-4">
+                    <div>
+                      <h2 className="text-[17px] font-semibold text-[#141414]">
+                        Account Activity
+                      </h2>
+                      <p className="text-[12.5px] text-[#665E5C]">
+                        {ACCOUNT_OPEN_DATE_LABEL} – {todayLongLabel} · {filteredTx.length}{' '}
+                        {filteredTx.length === 1 ? 'transaction' : 'transactions'} · Net{' '}
+                        <span className="font-semibold text-[#141414] tabular-nums">
+                          {formatCurrencyCents(filteredNetSummary.net, true)}
+                        </span>
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAccountOverlayTab('statements');
+                          setAccountOverlayOpen(true);
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[12.5px] font-semibold text-[#3A2875] bg-[#FAF9F8] border border-[#CFC9C4] rounded hover:bg-[#F1ECE9] cursor-pointer whitespace-nowrap"
+                      >
+                        <FileText className="w-3.5 h-3.5 text-[#D71E28]" />
+                        Statements &amp; Docs
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleExportCsv}
+                        disabled={filteredTx.length === 0}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[12.5px] font-semibold text-[#3B3331] border border-[#C7C2BF] rounded hover:bg-[#F4F0ED] disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                      >
+                        <FileSpreadsheet className="w-3.5 h-3.5" />
+                        Export CSV
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Ledger Filters */}
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 mb-4">
+                    <div className="sm:col-span-5 relative">
+                      <Search className="w-3.5 h-3.5 text-[#665E5C] absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={txSearch}
+                        onChange={(e) => setTxSearch(e.target.value)}
+                        placeholder="Search deposit, payee, or category..."
+                        className="w-full pl-8 pr-3 py-1.5 text-[13px] border border-[#C7C2BF] rounded"
+                      />
+                    </div>
+                    <div className="sm:col-span-4">
+                      <select
+                        aria-label="Filter by period"
+                        value={txPeriodFilter}
+                        onChange={(e) => setTxPeriodFilter(e.target.value)}
+                        className="w-full px-2.5 py-1.5 text-[13px] border border-[#C7C2BF] rounded bg-white text-[#141414]"
+                      >
+                        <option value="all">{ACCOUNT_OPEN_DATE_LABEL} – Present</option>
+                        {monthOptionsDesc.map((m) => (
+                          <option key={m.monthKey} value={m.monthKey}>
+                            {m.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="sm:col-span-3">
+                      <select
+                        aria-label="Filter by transaction type"
+                        value={txTypeFilter}
+                        onChange={(e) =>
+                          setTxTypeFilter(
+                            e.target.value as 'all' | 'deposits' | 'withdrawals'
+                          )
+                        }
+                        className="w-full px-2.5 py-1.5 text-[13px] border border-[#C7C2BF] rounded bg-white text-[#141414]"
+                      >
+                        <option value="all">All Types</option>
+                        <option value="deposits">Deposits Only</option>
+                        <option value="withdrawals">Withdrawals Only</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="overflow-x-auto">
+                    <table className="w-full min-w-[700px] table-fixed text-left border-collapse">
+                      <colgroup>
+                        <col className="w-[106px]" />
+                        <col className="w-[72px]" />
+                        <col />
+                        <col className="w-[164px]" />
+                        <col className="w-[116px]" />
+                      </colgroup>
+                      <thead>
+                        <tr className="border-b border-[#E5E0DC] text-[12px] text-[#665E5C]">
+                          <th className="py-2.5 pr-3 font-semibold text-left">Date</th>
+                          <th className="py-2.5 px-2 font-semibold text-center">Check #</th>
+                          <th className="py-2.5 pr-3 font-semibold text-left">Description</th>
+                          <th className="py-2.5 pr-3 font-semibold text-left">Category</th>
+                          <th className="py-2.5 font-semibold text-right">Amount</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#F0ECE9] text-[13px]">
+                        {paginatedTx.map((tx) => {
+                          const checkNum = extractCheckNumber(tx.description);
+                          return (
+                            <tr key={tx.id} className="hover:bg-[#FAF8F7]">
+                              <td className="py-2.5 pr-3 align-middle whitespace-nowrap text-[#665E5C] tabular-nums">
+                                {tx.txDate}
+                              </td>
+                              <td className="py-2.5 px-2 align-middle whitespace-nowrap text-center text-[#665E5C] tabular-nums font-medium">
+                                {checkNum || '—'}
+                              </td>
+                              <td
+                                title={tx.description}
+                                className="py-2.5 pr-3 align-middle font-medium text-[#141414] truncate"
+                              >
+                                {tx.description}
+                              </td>
+                              <td
+                                title={tx.category}
+                                className="py-2.5 pr-3 align-middle text-[#665E5C] truncate whitespace-nowrap"
+                              >
+                                {tx.category}
+                              </td>
+                              <td
+                                className={`py-2.5 align-middle text-right font-semibold whitespace-nowrap tabular-nums ${
+                                  tx.amountCents >= 0 ? 'text-emerald-700' : 'text-[#141414]'
+                                }`}
+                              >
+                                {tx.amountCents >= 0 ? '+' : '-'}$
+                                {formatDollars(Math.abs(tx.amountCents))}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                        {!loading && filteredTx.length === 0 && (
+                          <tr>
+                            <td colSpan={5} className="py-8 text-center text-[#665E5C]">
+                              No transactions match your current filter.
+                            </td>
+                          </tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  {filteredTx.length > TX_PAGE_SIZE && (
+                    <div className="mt-4 pt-3 border-t border-[#EFEAE6] flex flex-wrap items-center justify-between gap-3 text-[12.5px] text-[#665E5C]">
+                      <span className="tabular-nums">
+                        Showing {(safeTxPage - 1) * TX_PAGE_SIZE + 1}–
+                        {Math.min(safeTxPage * TX_PAGE_SIZE, filteredTx.length)} of{' '}
+                        {filteredTx.length} transactions
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={safeTxPage <= 1}
+                          onClick={() => setTxPage((p) => Math.max(1, p - 1))}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 border border-[#C7C2BF] rounded text-[#3B3331] font-semibold hover:bg-[#F4F0ED] disabled:opacity-40 cursor-pointer"
+                        >
+                          <ChevronLeft className="w-3.5 h-3.5" />
+                          Prev
+                        </button>
+                        <span className="px-2 font-semibold text-[#141414] tabular-nums">
+                          Page {safeTxPage} of {totalTxPages}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={safeTxPage >= totalTxPages}
+                          onClick={() => setTxPage((p) => Math.min(totalTxPages, p + 1))}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 border border-[#C7C2BF] rounded text-[#3B3331] font-semibold hover:bg-[#F4F0ED] disabled:opacity-40 cursor-pointer"
+                        >
+                          Next
+                          <ChevronRight className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Persisted Applications & Banker Appointments (only shown when records exist) */}
+                {(applications.length > 0 || appointments.length > 0) && (
+                  <div className="bg-white rounded-md p-5 border border-[#DED9D5] grid grid-cols-1 md:grid-cols-2 gap-5">
+                    <div>
+                      <div className="flex items-center gap-2 text-[14.5px] font-semibold text-[#141414] mb-3">
+                        <FileText className="w-4 h-4 text-[#D71E28]" />
+                        <span>Submitted Applications</span>
+                      </div>
+                      {applications.length === 0 ? (
+                        <p className="text-[12.5px] text-[#665E5C]">
+                          No active business applications.
+                        </p>
+                      ) : (
+                        <div className="space-y-2">
+                          {applications.slice(0, 5).map((app) => (
+                            <div
+                              key={app.id}
+                              className="p-3 rounded bg-[#FAF8F7] border border-[#EAE5E1] text-[12.5px]"
+                            >
+                              <div className="font-semibold text-[#141414]">
+                                {app.productType}
+                              </div>
+                              <div className="text-[#3B3331]">
+                                {app.businessName} · {app.entityType}
+                              </div>
+                              <div className="text-[11.5px] text-[#5A469B] mt-0.5 tabular-nums">
+                                Ref: {app.referenceCode}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <div>
+                      <div className="flex items-center gap-2 text-[14.5px] font-semibold text-[#141414] mb-3">
+                        <Calendar className="w-4 h-4 text-[#5A469B]" />
+                        <span>Scheduled Banker Visits</span>
+                      </div>
+                      {appointments.length === 0 ? (
+                        <p className="text-[12.5px] text-[#665E5C]">
+                          No upcoming appointments scheduled.
+                        </p>
+                      ) : (
+                        <div className="space-y-2">
+                          {appointments.slice(0, 5).map((appt) => (
+                            <div
+                              key={appt.id}
+                              className="p-3 rounded bg-[#FAF8F7] border border-[#EAE5E1] text-[12.5px] flex items-start justify-between gap-2"
+                            >
+                              <div>
+                                <div className="font-semibold text-[#141414]">{appt.topic}</div>
+                                <div className="text-[#3B3331]">
+                                  {appt.preferredDate} at {appt.preferredTime} · {appt.meetingMode}
+                                </div>
+                                <div className="text-[11.5px] text-[#665E5C] mt-0.5">
+                                  {appt.businessName}
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                disabled={cancelingId === appt.id}
+                                onClick={() => void handleCancelAppointment(appt.id)}
+                                aria-label={`Cancel appointment for ${appt.topic}`}
+                                className="p-1.5 text-[#665E5C] hover:text-[#B31B24] rounded hover:bg-white transition-colors cursor-pointer shrink-0"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {/* Account Disclosures Section matching Account Summary HTML */}
+                <section className="pt-3 border-t border-[#DCD7D3] space-y-2.5 text-[#4A4542]">
+                  <h2 className="text-[16px] font-normal text-[#4A4542]">Account Disclosures</h2>
+                  <p className="text-[12.5px] text-[#595350]">
+                    Deposit products offered by Wells Fargo Bank, N.A. Member FDIC.
+                  </p>
+                  <div className="inline-flex items-center gap-1.5 text-[12px] text-[#595350]">
+                    <svg width="15" height="14" viewBox="0 0 16 14" fill="none" aria-hidden="true">
+                      <path d="M8 1L1 5.5H2.5V13H13.5V5.5H15L8 1Z" stroke="currentColor" strokeWidth="1.2" />
+                      <line x1="5.2" y1="7.8" x2="10.8" y2="7.8" stroke="currentColor" strokeWidth="1.2" />
+                      <line x1="5.2" y1="10.2" x2="10.8" y2="10.2" stroke="currentColor" strokeWidth="1.2" />
+                    </svg>
+                    <span>Equal Housing Lender</span>
+                  </div>
+                </section>
+              </>
+            )}
+          </div>
+
+          {/* RIGHT SIDEBAR matching Wells Fargo Account Summary HTML */}
+          <aside className="w-full lg:w-[292px] shrink-0 space-y-4">
+            {/* 1. Purple Zelle® Card ("Send money on the spot") */}
+            <div
+              ref={paymentRailRef}
+              className="rounded-md overflow-hidden border border-[#5C18B5] bg-white shadow-xs"
+            >
+              {/* Top Purple Banner matching PDF */}
+              <div className="bg-[#6D1ED4] text-white px-5 pt-5 pb-0 text-center">
+                <h2 className="text-[20px] font-semibold leading-tight tracking-[-0.01em]">
+                  Send money
+                  <br />
+                  on the spot
+                </h2>
+
+                <div className="mt-3.5 flex items-center justify-center gap-3 text-left">
+                  {/* Clean crisp QR SVG badge */}
+                  <div className="w-14 h-14 bg-white p-1.5 rounded-xs shrink-0">
+                    <svg
+                      viewBox="0 0 24 24"
+                      className="w-full h-full text-[#141414]"
+                      fill="currentColor"
+                      aria-hidden="true"
+                    >
+                      <path d="M3 3h7v7H3V3zm2 2v3h3V5H5zm9-2h7v7h-7V3zm2 2v3h3V5h-3zM3 14h7v7H3v-7zm2 2v3h3v-3H5zm9-2h2v2h-2v-2zm3 0h4v2h-4v-2zm-3 3h2v4h-2v-4zm3 2h2v2h-2v-2zm2-2h2v4h-2v-4zm-4-1h2v2h-2v-2z" />
+                    </svg>
+                  </div>
+                  <p className="text-[11px] leading-snug text-white/95">
+                    Scan code to get it
+                    <br />
+                    in the app now.
+                  </p>
+                </div>
+
+                {/* App Rating Line */}
+                <div className="mt-3 flex items-center justify-center gap-1.5 text-[11px] text-white/95">
+                  <span className="inline-flex items-center gap-0.5 text-[#FFCD41]">
+                    {[1, 2, 3, 4, 5].map((i) => (
+                      <Star key={i} className="w-3 h-3 fill-[#FFCD41]" />
+                    ))}
+                  </span>
+                  <span className="tabular-nums font-medium">4.9 | 12.7M ratings</span>
+                </div>
+
+                {/* Mini Phone Preview matching PDF */}
+                <div className="mt-3.5 mx-auto w-[196px] bg-white text-[#141414] rounded-t-2xl border-t-[4px] border-x-[4px] border-[#262322] px-3 pt-2 pb-3 text-left shadow-sm">
+                  <div className="flex items-center justify-between text-[9px] font-semibold text-[#3B3331] pb-1.5">
+                    <span>5:31</span>
+                    <span className="text-[#6D1ED4] font-bold">Zelle®</span>
+                  </div>
+                  <div className="text-[11.5px] font-semibold text-[#141414] leading-tight">
+                    Send Money with <span className="italic font-bold">Zelle</span>
+                  </div>
+                  <div className="mt-2 bg-[#FAF8F7] border border-[#E6E1DD] rounded p-1.5 text-[8.5px] leading-snug text-[#4A4542]">
+                    Watch out—online payment scams are on the rise. Only send to trusted recipients.
+                  </div>
+                </div>
               </div>
 
-              {actionError && (
-                <div className="mb-4 p-3 rounded-lg bg-red-50 border border-red-200 text-[#B31B24] text-[13px] flex items-start gap-2">
-                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                  <span>{actionError}</span>
-                </div>
-              )}
-
-              {feedback && (
-                <div className="mb-4 p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-[13px] flex items-start gap-2">
-                  <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
-                  <span>{feedback}</span>
-                </div>
-              )}
-
-              {activeAction === 'zelle' && (
-                <form onSubmit={handleZelleSubmit} className="space-y-3.5">
-                  <div className="flex gap-2">
+              {/* Interactive Payments Tray (Zelle®, plus Transfer/Card only when relevant accounts exist) */}
+              <div className="p-4 bg-white border-t border-[#E6E1DD]">
+                {depositAccounts.length > 1 && (
+                  <div className="flex items-center gap-1 p-1 bg-[#F4F0ED] rounded mb-3">
                     <button
                       type="button"
-                      onClick={() => setZelleMode('send')}
-                      className={`flex-1 py-1.5 rounded-full text-[12.5px] font-semibold border cursor-pointer ${
-                        zelleMode === 'send'
-                          ? 'bg-[#6D1ED4] text-white border-[#6D1ED4]'
-                          : 'bg-white text-[#3B3331] border-[#C7C2BF]'
+                      onClick={() => {
+                        setActiveAction('zelle');
+                        setFeedback('');
+                        setActionError(null);
+                      }}
+                      className={`flex-1 py-1.5 text-[12px] font-semibold rounded-xs cursor-pointer inline-flex items-center justify-center gap-1 ${
+                        activeAction === 'zelle'
+                          ? 'bg-white text-[#6D1ED4] shadow-xs'
+                          : 'text-[#3B3331]'
                       }`}
                     >
-                      Pay Supplier
+                      <Send className="w-3 h-3" />
+                      Zelle®
                     </button>
                     <button
                       type="button"
-                      onClick={() => setZelleMode('request')}
-                      className={`flex-1 py-1.5 rounded-full text-[12.5px] font-semibold border cursor-pointer ${
-                        zelleMode === 'request'
-                          ? 'bg-[#6D1ED4] text-white border-[#6D1ED4]'
-                          : 'bg-white text-[#3B3331] border-[#C7C2BF]'
+                      onClick={() => {
+                        setActiveAction('transfer');
+                        setFeedback('');
+                        setActionError(null);
+                      }}
+                      className={`flex-1 py-1.5 text-[12px] font-semibold rounded-xs cursor-pointer inline-flex items-center justify-center gap-1 ${
+                        activeAction === 'transfer'
+                          ? 'bg-white text-[#141414] shadow-xs'
+                          : 'text-[#3B3331]'
                       }`}
                     >
-                      Request Payment
+                      <ArrowLeftRight className="w-3 h-3" />
+                      Transfer
                     </button>
                   </div>
+                )}
 
-                  <div>
-                    <label className="block text-[12px] font-semibold text-[#3B3331] mb-1">
-                      Business Contact
-                    </label>
-                    <select
-                      value={zelleTarget}
-                      onChange={(e) => setZelleTarget(e.target.value)}
-                      className="w-full px-3 py-2 text-[14px] border border-[#C7C2BF] rounded-lg bg-white"
-                    >
-                      <option>Pacific Packaging Co.</option>
-                      <option>Harborview Retail LLC</option>
-                      <option>Northstar Logistics Inc.</option>
-                      <option>Maya Chen (Employee Reimbursement)</option>
-                    </select>
+                {actionError && (
+                  <div className="mb-3 p-2.5 rounded bg-red-50 border border-red-200 text-[#B31B24] text-[12px] flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>{actionError}</span>
                   </div>
+                )}
 
-                  <div className="grid grid-cols-2 gap-3">
+                {feedback && (
+                  <div className="mb-3 p-2.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-800 text-[12px] flex items-start gap-2">
+                    <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>{feedback}</span>
+                  </div>
+                )}
+
+                {activeAction === 'zelle' && (
+                  <form onSubmit={handleZelleSubmit} className="space-y-3">
+                    <div className="flex gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setZelleMode('send')}
+                        className={`flex-1 py-1 rounded-full text-[11.5px] font-semibold border cursor-pointer ${
+                          zelleMode === 'send'
+                            ? 'bg-[#6D1ED4] text-white border-[#6D1ED4]'
+                            : 'bg-white text-[#3B3331] border-[#C7C2BF]'
+                        }`}
+                      >
+                        Send Money
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setZelleMode('request')}
+                        className={`flex-1 py-1 rounded-full text-[11.5px] font-semibold border cursor-pointer ${
+                          zelleMode === 'request'
+                            ? 'bg-[#6D1ED4] text-white border-[#6D1ED4]'
+                            : 'bg-white text-[#3B3331] border-[#C7C2BF]'
+                        }`}
+                      >
+                        Request
+                      </button>
+                    </div>
+
                     <div>
-                      <label className="block text-[12px] font-semibold text-[#3B3331] mb-1">
+                      <label className="block text-[11.5px] font-semibold text-[#3B3331] mb-1">
+                        Recipient / Supplier
+                      </label>
+                      <select
+                        value={zelleTarget}
+                        onChange={(e) => setZelleTarget(e.target.value)}
+                        className="w-full px-2.5 py-1.5 text-[13px] border border-[#C7C2BF] rounded bg-white"
+                      >
+                        <option>Nike / Jordan Resell Supplier</option>
+                        <option>New Era Cap Co. Restock</option>
+                        <option>StockX / GOAT Consignment Buyer</option>
+                        <option>Uline Sneaker &amp; Hat Boxes</option>
+                        <option>Pirate Ship / UPS Reship Labels</option>
+                      </select>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="block text-[11.5px] font-semibold text-[#3B3331] mb-1">
+                          Amount
+                        </label>
+                        <input
+                          type="number"
+                          required
+                          min="1"
+                          step="0.01"
+                          value={zelleAmt}
+                          onChange={(e) => setZelleAmt(e.target.value)}
+                          placeholder="0.00"
+                          className="w-full px-2.5 py-1.5 text-[13px] border border-[#C7C2BF] rounded tabular-nums"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11.5px] font-semibold text-[#3B3331] mb-1">
+                          Memo
+                        </label>
+                        <input
+                          type="text"
+                          value={zelleMemo}
+                          onChange={(e) => setZelleMemo(e.target.value)}
+                          placeholder="Inv #4021"
+                          className="w-full px-2.5 py-1.5 text-[13px] border border-[#C7C2BF] rounded"
+                        />
+                      </div>
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={submittingAction || loading}
+                      className="w-full bg-[#6D1ED4] hover:bg-[#5714B0] disabled:opacity-60 text-white text-[13px] font-semibold py-2 rounded-full transition-colors cursor-pointer"
+                    >
+                      {submittingAction
+                        ? 'Processing...'
+                        : zelleMode === 'send'
+                        ? 'Send with Zelle®'
+                        : 'Request with Zelle®'}
+                    </button>
+                  </form>
+                )}
+
+                {activeAction === 'transfer' && depositAccounts.length > 1 && (
+                  <form onSubmit={handleTransferSubmit} className="space-y-3">
+                    <div>
+                      <label className="block text-[11.5px] font-semibold text-[#3B3331] mb-1">
+                        From Account
+                      </label>
+                      <select
+                        value={fromAccId}
+                        onChange={(e) => setFromAccId(Number(e.target.value))}
+                        className="w-full px-2.5 py-1.5 text-[13px] border border-[#C7C2BF] rounded bg-white"
+                      >
+                        {depositAccounts.map((a) => (
+                          <option key={a.id} value={a.id}>
+                            {a.name} ({a.mask}) — ${formatDollars(a.balanceCents)}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11.5px] font-semibold text-[#3B3331] mb-1">
+                        To Account
+                      </label>
+                      <select
+                        value={toAccId}
+                        onChange={(e) => setToAccId(Number(e.target.value))}
+                        className="w-full px-2.5 py-1.5 text-[13px] border border-[#C7C2BF] rounded bg-white"
+                      >
+                        {depositAccounts.map((a) => (
+                          <option key={a.id} value={a.id}>
+                            {a.name} ({a.mask}) — ${formatDollars(a.balanceCents)}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11.5px] font-semibold text-[#3B3331] mb-1">
                         Amount (USD)
                       </label>
                       <input
@@ -1362,429 +1925,677 @@ export const BusinessOnlineDashboard: React.FC<BusinessOnlineDashboardProps> = (
                         required
                         min="1"
                         step="0.01"
-                        value={zelleAmt}
-                        onChange={(e) => setZelleAmt(e.target.value)}
+                        value={transferAmt}
+                        onChange={(e) => setTransferAmt(e.target.value)}
                         placeholder="0.00"
-                        className="w-full px-3 py-2 text-[14px] border border-[#C7C2BF] rounded-lg tabular-nums"
+                        className="w-full px-2.5 py-1.5 text-[13px] border border-[#C7C2BF] rounded tabular-nums"
                       />
                     </div>
-                    <div>
-                      <label className="block text-[12px] font-semibold text-[#3B3331] mb-1">
-                        Invoice / Memo
-                      </label>
-                      <input
-                        type="text"
-                        value={zelleMemo}
-                        onChange={(e) => setZelleMemo(e.target.value)}
-                        placeholder="Inv #4021"
-                        className="w-full px-3 py-2 text-[14px] border border-[#C7C2BF] rounded-lg"
-                      />
-                    </div>
-                  </div>
-
-                  <button
-                    type="submit"
-                    disabled={submittingAction || loading}
-                    className="w-full bg-[#6D1ED4] hover:bg-[#5714B0] disabled:opacity-60 text-white text-[14px] font-semibold py-2.5 rounded-full transition-colors cursor-pointer"
-                  >
-                    {submittingAction
-                      ? 'Processing...'
-                      : zelleMode === 'send'
-                      ? 'Send with Zelle®'
-                      : 'Request Payment with Zelle®'}
-                  </button>
-                </form>
-              )}
-
-              {activeAction === 'transfer' && (
-                <form onSubmit={handleTransferSubmit} className="space-y-3.5">
-                  <div>
-                    <label className="block text-[12px] font-semibold text-[#3B3331] mb-1">
-                      From Account
-                    </label>
-                    <select
-                      value={fromAccId}
-                      onChange={(e) => setFromAccId(Number(e.target.value))}
-                      className="w-full px-3 py-2 text-[14px] border border-[#C7C2BF] rounded-lg bg-white"
+                    <button
+                      type="submit"
+                      disabled={submittingAction || loading || depositAccounts.length < 2}
+                      className="w-full bg-[#D71E28] hover:bg-[#B31B24] disabled:opacity-60 text-white text-[13px] font-semibold py-2 rounded-full transition-colors cursor-pointer"
                     >
-                      {depositAccounts.map((a) => (
-                        <option key={a.id} value={a.id}>
-                          {a.name} ({a.mask}) — ${formatDollars(a.balanceCents)}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-[12px] font-semibold text-[#3B3331] mb-1">
-                      To Account
-                    </label>
-                    <select
-                      value={toAccId}
-                      onChange={(e) => setToAccId(Number(e.target.value))}
-                      className="w-full px-3 py-2 text-[14px] border border-[#C7C2BF] rounded-lg bg-white"
-                    >
-                      {depositAccounts.map((a) => (
-                        <option key={a.id} value={a.id}>
-                          {a.name} ({a.mask}) — ${formatDollars(a.balanceCents)}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-[12px] font-semibold text-[#3B3331] mb-1">
-                      Transfer Amount (USD)
-                    </label>
-                    <input
-                      type="number"
-                      required
-                      min="1"
-                      step="0.01"
-                      value={transferAmt}
-                      onChange={(e) => setTransferAmt(e.target.value)}
-                      placeholder="1000.00"
-                      className="w-full px-3 py-2 text-[14px] border border-[#C7C2BF] rounded-lg tabular-nums"
-                    />
-                  </div>
-                  <button
-                    type="submit"
-                    disabled={submittingAction || loading || depositAccounts.length < 2}
-                    className="w-full bg-[#D71E28] hover:bg-[#B31B24] disabled:opacity-60 text-white text-[14px] font-semibold py-2.5 rounded-full transition-colors cursor-pointer"
-                  >
-                    {submittingAction ? 'Submitting...' : 'Submit Transfer'}
-                  </button>
-                </form>
-              )}
-
-              {activeAction === 'card' && (
-                <form onSubmit={handleCardPaySubmit} className="space-y-3.5">
-                  <div>
-                    <label className="block text-[12px] font-semibold text-[#3B3331] mb-1">
-                      Pay From Account
-                    </label>
-                    <select
-                      value={fromAccId}
-                      onChange={(e) => setFromAccId(Number(e.target.value))}
-                      className="w-full px-3 py-2 text-[14px] border border-[#C7C2BF] rounded-lg bg-white"
-                    >
-                      {depositAccounts.map((a) => (
-                        <option key={a.id} value={a.id}>
-                          {a.name} ({a.mask}) — ${formatDollars(a.balanceCents)}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  {creditCardAccount && (
-                    <div className="p-3 rounded-lg bg-[#FAF8F7] border border-[#EAE5E1] flex items-center justify-between text-[13px]">
-                      <div>
-                        <div className="font-semibold text-[#141414]">
-                          {creditCardAccount.name} ({creditCardAccount.mask})
-                        </div>
-                        <div className="text-[#665E5C] tabular-nums">
-                          Current balance: ${formatDollars(creditCardAccount.balanceCents)}
-                        </div>
-                      </div>
-                      {creditCardAccount.balanceCents > 0 && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setCardPayAmt((creditCardAccount.balanceCents / 100).toFixed(2))
-                          }
-                          className="text-[12.5px] font-semibold text-[#5A469B] hover:underline cursor-pointer whitespace-nowrap"
-                        >
-                          Pay full
-                        </button>
-                      )}
-                    </div>
-                  )}
-
-                  <div>
-                    <label className="block text-[12px] font-semibold text-[#3B3331] mb-1">
-                      Payment Amount (USD)
-                    </label>
-                    <input
-                      type="number"
-                      required
-                      min="0.01"
-                      step="0.01"
-                      max={creditCardAccount ? creditCardAccount.balanceCents / 100 : undefined}
-                      value={cardPayAmt}
-                      onChange={(e) => setCardPayAmt(e.target.value)}
-                      placeholder="0.00"
-                      className="w-full px-3 py-2 text-[14px] border border-[#C7C2BF] rounded-lg tabular-nums"
-                    />
-                  </div>
-                  <button
-                    type="submit"
-                    disabled={
-                      submittingAction ||
-                      loading ||
-                      !creditCardAccount ||
-                      creditCardAccount.balanceCents <= 0
-                    }
-                    className="w-full bg-[#D71E28] hover:bg-[#B31B24] disabled:opacity-60 text-white text-[14px] font-semibold py-2.5 rounded-full transition-colors cursor-pointer"
-                  >
-                    {creditCardAccount && creditCardAccount.balanceCents <= 0
-                      ? 'Balance Paid in Full'
-                      : submittingAction
-                      ? 'Submitting Payment...'
-                      : 'Submit Card Payment'}
-                  </button>
-                </form>
-              )}
+                      {submittingAction ? 'Submitting...' : 'Submit Transfer'}
+                    </button>
+                  </form>
+                )}
+              </div>
             </div>
 
-            {/* $825 Checking Bonus Progress Tracker */}
-            <div className="bg-white rounded-xl p-5 border border-[#E5E0DC]">
-              <div className="flex items-center justify-between mb-2">
-                <span className="text-[14px] font-semibold text-[#141414]">
-                  $825 Checking Bonus Progress
-                </span>
-                <span className="text-[12.5px] font-semibold text-emerald-700">Qualified</span>
+            {/* 2. Security Tools Card matching Account Summary HTML */}
+            <div className="rounded-md overflow-hidden border border-[#DED9D5] bg-white shadow-xs">
+              <div className="bg-[#524B47] text-white px-4 py-3 flex items-center gap-2.5">
+                <svg width="18" height="20" viewBox="0 0 18 20" fill="none" className="text-[#FFCD41] shrink-0" aria-hidden="true">
+                  <path
+                    d="M9 1.2L2 4.2V9.4C2 14 5 17.8 9 19C13 17.8 16 14 16 9.4V4.2L9 1.2Z"
+                    stroke="currentColor"
+                    strokeWidth="1.5"
+                    strokeLinejoin="round"
+                  />
+                  <path
+                    d="M6.2 10.1L8.1 12L12 8.1"
+                    stroke="currentColor"
+                    strokeWidth="1.6"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+                <span className="text-[14.5px] font-medium">Security Tools</span>
               </div>
-              <div className="w-full h-2.5 bg-[#ECE8E5] rounded-full overflow-hidden">
-                <div className="h-full bg-[#D71E28] w-full" />
+              <div className="divide-y divide-[#ECE7E3]">
+                <button
+                  type="button"
+                  onClick={() => onOpenModal('security-center')}
+                  className="w-full px-4 py-3.5 text-left flex items-center justify-between gap-2 text-[13.5px] text-[#2A2624] hover:bg-[#FAF8F7] transition-colors cursor-pointer"
+                >
+                  <span>Visit the Security Center</span>
+                  <ChevronRight className="w-4 h-4 text-[#665E5C] shrink-0" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDashboardTab('manage')}
+                  className="w-full px-4 py-3.5 text-left flex items-center justify-between gap-2 text-[13.5px] text-[#2A2624] hover:bg-[#FAF8F7] transition-colors cursor-pointer"
+                >
+                  <span>Manage your mobile number</span>
+                  <ChevronRight className="w-4 h-4 text-[#665E5C] shrink-0" />
+                </button>
               </div>
-              <p className="text-[12.5px] text-[#3B3331] mt-2.5 leading-snug">
-                Qualifying $25,000+ deposit verified on Navigate Business Checking{' '}
-                {checkingAccount?.mask ?? ''}. All balance requirements satisfied for your $825 cash bonus.
-              </p>
-              <div className="mt-3 pt-3 border-t border-[#F0ECE9] flex items-center gap-2 text-[12px] text-[#665E5C]">
+            </div>
+
+            {/* 3. Give Us Feedback Card matching Account Summary HTML */}
+            <div className="rounded-md overflow-hidden border border-[#DED9D5] bg-white shadow-xs">
+              <div className="bg-[#524B47] text-white px-4 py-3 flex items-center gap-2.5">
+                <svg width="19" height="19" viewBox="0 0 22 22" fill="currentColor" className="text-[#FFCD41] shrink-0" aria-hidden="true">
+                  <path d="M21.998,10.413l-7.203-1.752l2.267-3.721l-3.724,2.266l-1.749-7.205L10.414,0L8.659,7.205L4.94,4.94l2.265,3.721l-7.203,1.752v1.175l7.203,1.752L4.94,17.062l3.72-2.265L10.414,22h1.175l1.751-7.203l3.72,2.264l-2.265-3.721l7.203-1.752V10.413z M12.625,12.624l-1.624,6.677l-1.626-6.677L2.702,11l6.673-1.623l1.626-6.676l1.62,6.676L19.297,11L12.625,12.624z" />
+                </svg>
+                <span className="text-[14.5px] font-medium">Give Us Feedback</span>
+              </div>
+              <div>
+                <button
+                  type="button"
+                  onClick={() => onOpenModal('appointment')}
+                  className="w-full px-4 py-3.5 text-left flex items-center justify-between gap-2 text-[13.5px] text-[#2A2624] hover:bg-[#FAF8F7] transition-colors cursor-pointer"
+                >
+                  <span>Help us improve your experience</span>
+                  <ChevronRight className="w-4 h-4 text-[#665E5C] shrink-0" />
+                </button>
+              </div>
+            </div>
+
+            {/* Quick Account Actions */}
+            <div className="bg-white rounded-md border border-[#DED9D5] p-4 space-y-2.5">
+              <div className="flex items-center gap-2 text-[12px] text-[#665E5C]">
                 <ShieldCheck className="w-4 h-4 text-[#5A469B] shrink-0" />
                 <span>Protected by Wells Fargo Business Online® Security Guarantee</span>
               </div>
+              <div className="pt-2 border-t border-[#F0ECE9] flex items-center justify-between text-[12.5px]">
+                <button
+                  type="button"
+                  onClick={onExploreProducts}
+                  className="font-semibold text-[#5A469B] hover:underline cursor-pointer"
+                >
+                  Business Home
+                </button>
+                <button
+                  type="button"
+                  onClick={onSignOff}
+                  className="font-semibold text-[#B31B24] hover:underline cursor-pointer"
+                >
+                  Sign Off
+                </button>
+              </div>
             </div>
-          </div>
+          </aside>
+        </div>
+      </div>
 
-          {/* Right Column: Full Account Activity Ledger (Jan 2024 – Dec 2026) + Saved Requests */}
-          <div className="lg:col-span-8 space-y-5">
-            <div className="bg-white rounded-xl p-5 border border-[#E5E0DC]">
-              <div className="flex flex-wrap items-start justify-between gap-3 mb-4">
-                <div>
-                  <h2 className="text-[19px] font-semibold text-[#141414]">Account Activity</h2>
-                  <p className="text-[12.5px] text-[#665E5C]">
-                    {selectedAccFilter === 'all'
-                      ? 'All business accounts'
-                      : accounts.find((a) => a.id === selectedAccFilter)?.name}{' '}
-                    · {filteredTx.length} transactions · Net{' '}
-                    <span className="font-semibold text-[#141414] tabular-nums">
-                      {formatCurrencyCents(filteredNetSummary.net, true)}
-                    </span>
-                  </p>
+      {/* Account & Statements Overlay Dialog */}
+      {accountOverlayOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="account-overlay-title"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/55 backdrop-blur-[1px]"
+          onClick={() => setAccountOverlayOpen(false)}
+        >
+          <div
+            className="w-full max-w-3xl bg-white rounded-lg border border-[#DED9D5] shadow-2xl overflow-hidden max-h-[90vh] flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Overlay Header */}
+            <div className="bg-[#D71E28] border-b-[4px] border-[#FFCD41] px-5 py-4 text-white flex items-center justify-between gap-4">
+              <div>
+                <div className="text-[11.5px] uppercase tracking-wider text-white/85 font-semibold">
+                  A1 Retail Company LLC · Business Account Overlay
                 </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={handleExportCsv}
-                    disabled={filteredTx.length === 0}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[12.5px] font-semibold text-[#3B3331] border border-[#C7C2BF] rounded-lg hover:bg-[#F4F0ED] disabled:opacity-50 cursor-pointer whitespace-nowrap"
-                  >
-                    <FileSpreadsheet className="w-3.5 h-3.5" />
-                    Export CSV
-                  </button>
-                  {selectedAccFilter !== 'all' && (
+                <h2 id="account-overlay-title" className="text-[19px] font-semibold leading-snug mt-0.5">
+                  {routingAccount?.name || 'Initiate Business Checking'}{' '}
+                  <span className="font-normal text-white/90 tabular-nums">
+                    ({routingAccount?.mask})
+                  </span>
+                </h2>
+              </div>
+              <div className="flex items-center gap-4">
+                {routingAccount && (
+                  <div className="hidden sm:block text-right">
+                    <div className="text-[18px] font-semibold tabular-nums">
+                      ${formatDollars(routingAccount.availableCents)}
+                    </div>
+                    <div className="text-[11px] text-white/85">Available balance</div>
+                  </div>
+                )}
+                <button
+                  type="button"
+                  aria-label="Close account overlay"
+                  onClick={() => setAccountOverlayOpen(false)}
+                  className="p-1.5 rounded-full hover:bg-white/15 text-white cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+
+            {/* Overlay Section Tabs */}
+            <div className="px-5 border-b border-[#E5E0DC] bg-[#FAF9F8] flex items-center gap-6">
+              <button
+                type="button"
+                onClick={() => setAccountOverlayTab('statements')}
+                className={`relative py-3 text-[13.5px] cursor-pointer transition-colors ${
+                  accountOverlayTab === 'statements'
+                    ? 'font-bold text-[#141414]'
+                    : 'font-normal text-[#3B3331] hover:text-[#141414]'
+                }`}
+              >
+                Statements &amp; Documents
+                {accountOverlayTab === 'statements' && (
+                  <span aria-hidden="true" className="absolute bottom-0 left-0 right-0 h-[3px] bg-[#D71E28]" />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => setAccountOverlayTab('account-info')}
+                className={`relative py-3 text-[13.5px] cursor-pointer transition-colors ${
+                  accountOverlayTab === 'account-info'
+                    ? 'font-bold text-[#141414]'
+                    : 'font-normal text-[#3B3331] hover:text-[#141414]'
+                }`}
+              >
+                Account &amp; Routing Info
+                {accountOverlayTab === 'account-info' && (
+                  <span aria-hidden="true" className="absolute bottom-0 left-0 right-0 h-[3px] bg-[#D71E28]" />
+                )}
+              </button>
+            </div>
+
+            {/* Overlay Content Body */}
+            <div className="p-5 overflow-y-auto space-y-5">
+              {accountOverlayTab === 'statements' ? (
+                <div>
+                  <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <FileText className="w-4 h-4 text-[#D71E28]" />
+                        <h3 className="text-[16px] font-semibold text-[#141414]">
+                          Wells Fargo Business Checking Statements
+                        </h3>
+                      </div>
+                      <p className="text-[12.5px] text-[#665E5C] mt-0.5">
+                        Download official PDF and Word (.docx) statements for A1 Retail Company LLC (909 1st Ave Ste 100, Seattle, WA 98104-1066) from {ACCOUNT_OPEN_DATE_LABEL} through {todayLongLabel}.
+                      </p>
+                    </div>
                     <button
                       type="button"
-                      onClick={() => setSelectedAccFilter('all')}
-                      className="text-[12.5px] font-semibold text-[#5A469B] hover:underline cursor-pointer"
+                      onClick={handleApplyToPresent}
+                      className={`px-3 py-1.5 text-[12px] font-semibold rounded border transition-colors cursor-pointer ${
+                        stmtMode === 'range' &&
+                        stmtStartMonth === ACCOUNT_OPEN_MONTH_KEY &&
+                        stmtEndMonth === currentMonthKey
+                          ? 'bg-[#3B3331] text-white border-[#3B3331]'
+                          : 'bg-white text-[#3B3331] border-[#D7D2CE] hover:bg-[#F6F4F2]'
+                      }`}
                     >
-                      All accounts
+                      {ACCOUNT_OPEN_DATE_LABEL} – Present
                     </button>
-                  )}
-                </div>
-              </div>
+                  </div>
 
-              {/* Ledger Filters Bar */}
-              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 mb-4">
-                <div className="sm:col-span-5 relative">
-                  <Search className="w-3.5 h-3.5 text-[#665E5C] absolute left-3 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="text"
-                    value={txSearch}
-                    onChange={(e) => setTxSearch(e.target.value)}
-                    placeholder="Search description, batch, or category..."
-                    className="w-full pl-8 pr-3 py-1.5 text-[13px] border border-[#C7C2BF] rounded-lg"
-                  />
-                </div>
-                <div className="sm:col-span-4">
-                  <select
-                    aria-label="Filter by period"
-                    value={txPeriodFilter}
-                    onChange={(e) => setTxPeriodFilter(e.target.value)}
-                    className="w-full px-2.5 py-1.5 text-[13px] border border-[#C7C2BF] rounded-lg bg-white text-[#141414]"
-                  >
-                    <option value="all">All Dates (Jan 2024 – Dec 2026)</option>
-                    <option value="2026">Full Year 2026</option>
-                    <option value="2025">Full Year 2025</option>
-                    <option value="2024">Full Year 2024</option>
-                    <optgroup label="By Month">
-                      {MONTHS_DESC.map((m) => (
-                        <option key={m.monthKey} value={m.monthKey}>
-                          {m.label}
-                        </option>
-                      ))}
-                    </optgroup>
-                  </select>
-                </div>
-                <div className="sm:col-span-3">
-                  <select
-                    aria-label="Filter by transaction type"
-                    value={txTypeFilter}
-                    onChange={(e) =>
-                      setTxTypeFilter(e.target.value as 'all' | 'deposits' | 'withdrawals')
-                    }
-                    className="w-full px-2.5 py-1.5 text-[13px] border border-[#C7C2BF] rounded-lg bg-white text-[#141414]"
-                  >
-                    <option value="all">All Types</option>
-                    <option value="deposits">Deposits Only</option>
-                    <option value="withdrawals">Withdrawals Only</option>
-                  </select>
-                </div>
-              </div>
+                  <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+                    <div className="md:col-span-3">
+                      <label className="block text-[12px] font-semibold text-[#3B3331] mb-1">
+                        Account
+                      </label>
+                      <select
+                        value={stmtAccountId === 'all' ? 'all' : String(stmtAccountId)}
+                        onChange={(e) =>
+                          setStmtAccountId(
+                            e.target.value === 'all' ? 'all' : Number(e.target.value)
+                          )
+                        }
+                        className="w-full px-2.5 py-2 text-[13px] border border-[#C7C2BF] rounded bg-white text-[#141414]"
+                      >
+                        {checkingAccounts.map((acc) => (
+                          <option key={acc.id} value={acc.id}>
+                            {acc.name} ({acc.mask})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
 
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse">
-                  <thead>
-                    <tr className="border-b border-[#E5E0DC] text-[12px] text-[#665E5C]">
-                      <th className="py-2.5 pr-3 font-semibold">Date</th>
-                      <th className="py-2.5 pr-3 font-semibold">Description</th>
-                      <th className="py-2.5 pr-3 font-semibold">Category</th>
-                      <th className="py-2.5 text-right font-semibold">Amount</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#F0ECE9] text-[13px]">
-                    {paginatedTx.map((tx) => (
-                      <tr key={tx.id} className="hover:bg-[#FAF8F7]">
-                        <td className="py-2.5 pr-3 whitespace-nowrap text-[#665E5C] tabular-nums">
-                          {tx.txDate}
-                        </td>
-                        <td className="py-2.5 pr-3 font-medium text-[#141414]">{tx.description}</td>
-                        <td className="py-2.5 pr-3 text-[#665E5C] whitespace-nowrap">
-                          {tx.category}
-                        </td>
-                        <td
-                          className={`py-2.5 text-right font-semibold whitespace-nowrap tabular-nums ${
-                            tx.amountCents >= 0 ? 'text-emerald-700' : 'text-[#141414]'
+                    <div className="md:col-span-2">
+                      <label className="block text-[12px] font-semibold text-[#3B3331] mb-1">
+                        Mode
+                      </label>
+                      <div className="flex p-0.5 bg-[#F4F0ED] rounded border border-[#E5E0DC]">
+                        <button
+                          type="button"
+                          onClick={() => setStmtMode('range')}
+                          className={`flex-1 py-1.5 text-[12px] font-semibold rounded-xs cursor-pointer transition-colors ${
+                            stmtMode === 'range'
+                              ? 'bg-white text-[#141414] shadow-xs'
+                              : 'text-[#665E5C]'
                           }`}
                         >
-                          {tx.amountCents >= 0 ? '+' : '-'}${formatDollars(Math.abs(tx.amountCents))}
-                        </td>
-                      </tr>
-                    ))}
-                    {!loading && filteredTx.length === 0 && (
-                      <tr>
-                        <td colSpan={4} className="py-8 text-center text-[#665E5C]">
-                          No matching transactions found for this filter.
-                        </td>
-                      </tr>
-                    )}
-                  </tbody>
-                </table>
-              </div>
+                          To Date
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setStmtMode('monthly')}
+                          className={`flex-1 py-1.5 text-[12px] font-semibold rounded-xs cursor-pointer transition-colors ${
+                            stmtMode === 'monthly'
+                              ? 'bg-white text-[#141414] shadow-xs'
+                              : 'text-[#665E5C]'
+                          }`}
+                        >
+                          Month
+                        </button>
+                      </div>
+                    </div>
 
-              {/* Pagination Controls */}
-              {filteredTx.length > TX_PAGE_SIZE && (
-                <div className="mt-4 pt-3 border-t border-[#EFEAE6] flex flex-wrap items-center justify-between gap-3 text-[12.5px] text-[#665E5C]">
-                  <span className="tabular-nums">
-                    Showing {(safeTxPage - 1) * TX_PAGE_SIZE + 1}–
-                    {Math.min(safeTxPage * TX_PAGE_SIZE, filteredTx.length)} of {filteredTx.length}{' '}
-                    transactions
-                  </span>
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      disabled={safeTxPage <= 1}
-                      onClick={() => setTxPage((p) => Math.max(1, p - 1))}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 border border-[#C7C2BF] rounded-md text-[#3B3331] font-semibold hover:bg-[#F4F0ED] disabled:opacity-40 cursor-pointer"
+                    {stmtMode === 'monthly' ? (
+                      <div className="md:col-span-3">
+                        <label className="block text-[12px] font-semibold text-[#3B3331] mb-1">
+                          Statement Month
+                        </label>
+                        <select
+                          value={stmtSingleMonth}
+                          onChange={(e) => setStmtSingleMonth(e.target.value)}
+                          className="w-full px-2.5 py-2 text-[13px] border border-[#C7C2BF] rounded bg-white text-[#141414]"
+                        >
+                          {monthOptionsDesc.map((m) => (
+                            <option key={m.monthKey} value={m.monthKey}>
+                              {m.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    ) : (
+                      <>
+                        <div className="md:col-span-2">
+                          <label className="block text-[12px] font-semibold text-[#3B3331] mb-1">
+                            From
+                          </label>
+                          <select
+                            value={stmtStartMonth}
+                            onChange={(e) => setStmtStartMonth(e.target.value)}
+                            className="w-full px-2 py-2 text-[13px] border border-[#C7C2BF] rounded bg-white text-[#141414]"
+                          >
+                            {monthOptionsAsc.map((m) => (
+                              <option key={m.monthKey} value={m.monthKey}>
+                                {m.shortLabel}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="md:col-span-2">
+                          <label className="block text-[12px] font-semibold text-[#3B3331] mb-1">
+                            Through
+                          </label>
+                          <select
+                            value={stmtEndMonth}
+                            onChange={(e) => setStmtEndMonth(e.target.value)}
+                            className="w-full px-2 py-2 text-[13px] border border-[#C7C2BF] rounded bg-white text-[#141414]"
+                          >
+                            {monthOptionsDesc.map((m) => (
+                              <option key={m.monthKey} value={m.monthKey}>
+                                {m.shortLabel}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </>
+                    )}
+
+                    <div
+                      className={
+                        stmtMode === 'monthly'
+                          ? 'md:col-span-4 flex flex-wrap gap-2'
+                          : 'md:col-span-3 flex flex-wrap gap-2'
+                      }
                     >
-                      <ChevronLeft className="w-3.5 h-3.5" />
-                      Prev
-                    </button>
-                    <span className="px-2 font-semibold text-[#141414] tabular-nums">
-                      Page {safeTxPage} of {totalTxPages}
-                    </span>
-                    <button
-                      type="button"
-                      disabled={safeTxPage >= totalTxPages}
-                      onClick={() => setTxPage((p) => Math.min(totalTxPages, p + 1))}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 border border-[#C7C2BF] rounded-md text-[#3B3331] font-semibold hover:bg-[#F4F0ED] disabled:opacity-40 cursor-pointer"
-                    >
-                      Next
-                      <ChevronRight className="w-3.5 h-3.5" />
-                    </button>
+                      <button
+                        type="button"
+                        disabled={loading || exportingFormat !== null}
+                        onClick={handleExportPdf}
+                        className="flex-1 inline-flex items-center justify-center gap-1.5 bg-[#D71E28] hover:bg-[#B31B24] disabled:opacity-60 text-white text-[12.5px] font-semibold px-3.5 py-2 rounded-full transition-colors cursor-pointer whitespace-nowrap"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        {exportingFormat === 'pdf' ? 'PDF...' : 'Export PDF'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={loading || exportingFormat !== null}
+                        onClick={() => void handleExportDocx()}
+                        className="flex-1 inline-flex items-center justify-center gap-1.5 bg-[#3B3331] hover:bg-[#141414] disabled:opacity-60 text-white text-[12.5px] font-semibold px-3.5 py-2 rounded-full transition-colors cursor-pointer whitespace-nowrap"
+                      >
+                        <FileText className="w-3.5 h-3.5" />
+                        {exportingFormat === 'docx' ? 'DOCX...' : 'Export DOCX'}
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Statement Summary Strip */}
+                  <div className="mt-4 pt-4 border-t border-[#F0ECE9] grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+                    <div className="bg-[#FAF8F7] rounded px-3 py-2 border border-[#EFEAE6]">
+                      <div className="text-[11px] font-semibold uppercase tracking-wide text-[#665E5C]">
+                        Beginning Bal.
+                      </div>
+                      <div className="text-[15px] font-bold text-[#141414] mt-0.5 tabular-nums">
+                        {formatCurrencyCents(statementModel.beginningBalanceCents)}
+                      </div>
+                    </div>
+                    <div className="bg-[#FAF8F7] rounded px-3 py-2 border border-[#EFEAE6]">
+                      <div className="text-[11px] font-semibold uppercase tracking-wide text-[#665E5C]">
+                        Deposits ({statementModel.depositCount})
+                      </div>
+                      <div className="text-[15px] font-bold text-emerald-700 mt-0.5 tabular-nums">
+                        +{formatCurrencyCents(statementModel.totalDepositsCents)}
+                      </div>
+                    </div>
+                    <div className="bg-[#FAF8F7] rounded px-3 py-2 border border-[#EFEAE6]">
+                      <div className="text-[11px] font-semibold uppercase tracking-wide text-[#665E5C]">
+                        Withdrawals ({statementModel.withdrawalCount})
+                      </div>
+                      <div className="text-[15px] font-bold text-[#141414] mt-0.5 tabular-nums">
+                        -{formatCurrencyCents(statementModel.totalWithdrawalsCents)}
+                      </div>
+                    </div>
+                    <div className="bg-[#FAF8F7] rounded px-3 py-2 border border-[#EFEAE6]">
+                      <div className="text-[11px] font-semibold uppercase tracking-wide text-[#665E5C]">
+                        Ending Balance
+                      </div>
+                      <div className="text-[15px] font-bold text-[#B31B24] mt-0.5 tabular-nums">
+                        {formatCurrencyCents(statementModel.endingBalanceCents)}
+                      </div>
+                    </div>
+                    <div className="bg-[#FAF8F7] rounded px-3 py-2 border border-[#EFEAE6] col-span-2 sm:col-span-1">
+                      <div className="text-[11px] font-semibold uppercase tracking-wide text-[#665E5C]">
+                        Period Covered
+                      </div>
+                      <div className="text-[12px] font-semibold text-[#3B3331] mt-1 leading-tight tabular-nums">
+                        {statementModel.periodLabel}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Statement Mailing Address & Verification Barcode Strip */}
+                  <div className="mt-3 px-3.5 py-2.5 rounded border border-[#E5E0DC] bg-white flex flex-wrap items-center justify-between gap-3">
+                    <div className="text-[12px] text-[#3B3331] leading-snug">
+                      <div className="text-[10.5px] font-semibold uppercase tracking-wide text-[#665E5C]">
+                        Statement Business Address
+                      </div>
+                      <div className="font-semibold text-[#141414] mt-0.5">
+                        {statementModel.businessName} · {statementModel.businessLegalLine}
+                      </div>
+                      <div className="text-[#57534E]">
+                        {statementModel.businessStreetLine}, {statementModel.businessLocationLine}
+                      </div>
+                    </div>
+                    <div className="flex flex-col items-end">
+                      <span className="text-[10.5px] font-semibold uppercase tracking-wide text-[#665E5C] mb-1">
+                        Statement Verification Barcode
+                      </span>
+                      <VerificationBarcodeSvg code={statementModel.verificationBarcodeValue} />
+                    </div>
+                  </div>
+
+                  {exportNotice && (
+                    <div className="mt-3 p-2.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-800 text-[12.5px] flex items-center gap-2">
+                      <CheckCircle2 className="w-4 h-4 shrink-0" />
+                      <span>{exportNotice}</span>
+                    </div>
+                  )}
+
+                  {/* Monthly Statements Schedule (January – December) */}
+                  <div className="mt-5 pt-4 border-t border-[#E5E0DC]">
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+                      <div>
+                        <h4 className="text-[14px] font-semibold text-[#141414]">
+                          Monthly Statements (January – December 2026)
+                        </h4>
+                        <p className="text-[12px] text-[#665E5C]">
+                          View daily balances and verification barcodes for each month, or download January through December statements in PDF or Word (.docx).
+                        </p>
+                      </div>
+                      <span className="text-[11.5px] font-semibold text-[#3B3331] bg-[#F4F0ED] px-2.5 py-1 rounded tabular-nums">
+                        {fullYearStatementModel.monthlyRollup.length} statements available
+                      </span>
+                    </div>
+
+                    <div className="border border-[#E5E0DC] rounded-md overflow-hidden overflow-x-auto">
+                      <table className="w-full min-w-[740px] text-left border-collapse text-[12.5px]">
+                        <thead>
+                          <tr className="bg-[#FAF8F7] border-b border-[#E5E0DC] text-[11.5px] text-[#665E5C]">
+                            <th className="py-2 px-3 font-semibold">Statement Period</th>
+                            <th className="py-2 px-3 font-semibold">Verification Barcode</th>
+                            <th className="py-2 px-3 font-semibold text-right">Deposits</th>
+                            <th className="py-2 px-3 font-semibold text-right">Withdrawals</th>
+                            <th className="py-2 px-3 font-semibold text-right">Ending Balance</th>
+                            <th className="py-2 px-3 font-semibold text-right">Download</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[#F0ECE9]">
+                          {fullYearStatementModel.monthlyRollup.map((m) => {
+                            const isExpanded = expandedMonthKey === m.monthKey;
+                            return (
+                              <React.Fragment key={m.monthKey}>
+                                <tr className={isExpanded ? 'bg-[#FAF8F7]' : 'hover:bg-[#FAF8F7]'}>
+                                  <td className="py-2 px-3 font-medium text-[#141414] whitespace-nowrap align-middle">
+                                    <div>{m.monthLabel}</div>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setExpandedMonthKey((prev) =>
+                                          prev === m.monthKey ? null : m.monthKey
+                                        )
+                                      }
+                                      aria-expanded={isExpanded}
+                                      className="mt-0.5 inline-flex items-center gap-0.5 text-[11px] font-semibold text-[#5A469B] hover:underline cursor-pointer"
+                                    >
+                                      <ChevronRight
+                                        className={`w-3 h-3 transition-transform ${
+                                          isExpanded ? 'rotate-90' : ''
+                                        }`}
+                                      />
+                                      Daily balances ({m.dailyBalances.length})
+                                    </button>
+                                  </td>
+                                  <td className="py-2 px-3 align-middle whitespace-nowrap">
+                                    <VerificationBarcodeSvg code={m.verificationCode} compact />
+                                  </td>
+                                  <td className="py-2 px-3 text-right text-emerald-700 font-medium tabular-nums whitespace-nowrap align-middle">
+                                    +{formatCurrencyCents(m.depositsCents)}
+                                  </td>
+                                  <td className="py-2 px-3 text-right text-[#3B3331] tabular-nums whitespace-nowrap align-middle">
+                                    -{formatCurrencyCents(m.withdrawalsCents)}
+                                  </td>
+                                  <td className="py-2 px-3 text-right font-semibold text-[#141414] tabular-nums whitespace-nowrap align-middle">
+                                    {formatCurrencyCents(m.endingBalanceCents)}
+                                  </td>
+                                  <td className="py-2 px-3 text-right whitespace-nowrap align-middle">
+                                    <div className="inline-flex items-center gap-1.5">
+                                      <button
+                                        type="button"
+                                        disabled={loading || exportingFormat !== null}
+                                        onClick={() => void handleExportMonth(m.monthKey, 'pdf')}
+                                        className="px-2.5 py-1 rounded border border-[#D71E28]/30 bg-[#FFF8F8] hover:bg-[#D71E28] hover:text-white text-[#B31B24] text-[11.5px] font-semibold transition-colors cursor-pointer disabled:opacity-50"
+                                      >
+                                        PDF
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={loading || exportingFormat !== null}
+                                        onClick={() => void handleExportMonth(m.monthKey, 'docx')}
+                                        className="px-2.5 py-1 rounded border border-[#CFC9C4] bg-white hover:bg-[#3B3331] hover:text-white text-[#3B3331] text-[11.5px] font-semibold transition-colors cursor-pointer disabled:opacity-50"
+                                      >
+                                        DOCX
+                                      </button>
+                                    </div>
+                                  </td>
+                                </tr>
+                                {isExpanded && (
+                                  <tr className="bg-[#FCFBFA]">
+                                    <td colSpan={6} className="px-4 py-3 border-t border-[#ECE7E3]">
+                                      <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+                                        <div>
+                                          <div className="text-[12px] font-semibold text-[#141414]">
+                                            {m.monthLabel} — Daily Balances Schedule
+                                          </div>
+                                          <div className="text-[11px] text-[#665E5C]">
+                                            909 1st Ave Ste 100, Seattle, WA 98104-1066 · Beginning:{' '}
+                                            <span className="font-semibold text-[#3B3331] tabular-nums">
+                                              {formatCurrencyCents(m.beginningBalanceCents)}
+                                            </span>{' '}
+                                            · Ending:{' '}
+                                            <span className="font-semibold text-[#141414] tabular-nums">
+                                              {formatCurrencyCents(m.endingBalanceCents)}
+                                            </span>
+                                          </div>
+                                        </div>
+                                        <VerificationBarcodeSvg code={m.verificationCode} />
+                                      </div>
+                                      {m.dailyBalances.length === 0 ? (
+                                        <div className="text-[12px] text-[#665E5C] italic py-1">
+                                          No daily activity recorded for this statement month.
+                                        </div>
+                                      ) : (
+                                        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-1.5">
+                                          {m.dailyBalances.map((day) => (
+                                            <div
+                                              key={day.isoDate}
+                                              className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded border border-[#E8E3DF] bg-white text-[11.5px]"
+                                            >
+                                              <span className="font-medium text-[#57534E] tabular-nums">
+                                                {day.shortSlashDate}
+                                              </span>
+                                              <span className="font-semibold text-[#141414] tabular-nums">
+                                                {formatCurrencyCents(day.endingBalanceCents)}
+                                              </span>
+                                            </div>
+                                          ))}
+                                        </div>
+                                      )}
+                                    </td>
+                                  </tr>
+                                )}
+                              </React.Fragment>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
                   </div>
                 </div>
+              ) : (
+                routingAccount && (
+                  <div className="space-y-4">
+                    <div className="bg-[#FAF9F8] rounded-md border border-[#E5E0DC] divide-y divide-[#EFEAE6]">
+                      <div className="px-4 py-3.5 flex flex-wrap items-center justify-between gap-3">
+                        <span className="text-[14px] font-semibold text-[#141414]">
+                          Account number
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <span className="text-[14.5px] font-semibold text-[#141414] tabular-nums tracking-wide">
+                            {routingAccount.accountNumber
+                              ? showFullAccountNum
+                                ? routingAccount.accountNumber
+                                : `••••••${routingAccount.accountNumber.slice(-4)}`
+                              : routingAccount.mask}
+                          </span>
+                          {routingAccount.accountNumber && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => setShowFullAccountNum((prev) => !prev)}
+                                aria-label={
+                                  showFullAccountNum ? 'Hide account number' : 'Show account number'
+                                }
+                                className="p-1.5 rounded text-[#665E5C] hover:text-[#141414] hover:bg-white cursor-pointer"
+                              >
+                                {showFullAccountNum ? (
+                                  <EyeOff className="w-4 h-4" />
+                                ) : (
+                                  <Eye className="w-4 h-4" />
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void handleCopyDetail('overlay-acct', routingAccount.accountNumber!)
+                                }
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#E5E0DC] bg-white text-[12px] font-semibold text-[#3B3331] hover:bg-[#F4F0ED] cursor-pointer"
+                              >
+                                {copiedField === 'overlay-acct' ? (
+                                  <>
+                                    <Check className="w-3.5 h-3.5 text-emerald-700" />
+                                    Copied
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy className="w-3.5 h-3.5" />
+                                    Copy
+                                  </>
+                                )}
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="px-4 py-3.5 space-y-2.5 text-[13.5px]">
+                        <div className="flex items-center justify-between gap-3">
+                          <span className="text-[#3B3331]">Direct deposit &amp; electronic payments</span>
+                          <span className="font-medium text-[#141414] tabular-nums">
+                            {routingAccount.achRoutingNumber || 'Unavailable'}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-3">
+                          <span className="text-[#3B3331]">Domestic wire transfers</span>
+                          <span className="font-medium text-[#141414] tabular-nums">
+                            {routingAccount.domesticWireRoutingNumber || 'Unavailable'}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-3">
+                          <span className="text-[#3B3331]">International wire transfers (SWIFT)</span>
+                          <span className="font-medium text-[#141414] tabular-nums">
+                            {routingAccount.internationalSwiftCode || 'Unavailable'}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="px-4 py-3.5 flex items-center justify-between text-[14px]">
+                        <span className="font-semibold text-[#141414]">Available balance</span>
+                        <span className="font-bold text-[#141414] tabular-nums">
+                          ${formatDollars(routingAccount.availableCents)}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between pt-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAccountOverlayOpen(false);
+                          setDashboardTab('routing-balance');
+                        }}
+                        className="text-[13px] font-semibold text-[#5A469B] hover:underline cursor-pointer"
+                      >
+                        Open full Routing &amp; balance view ›
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setAccountOverlayTab('statements')}
+                        className="text-[13px] font-semibold text-[#B31B24] hover:underline cursor-pointer"
+                      >
+                        Go to Statements &amp; Documents →
+                      </button>
+                    </div>
+                  </div>
+                )
               )}
             </div>
-
-            {/* Persisted Applications & Banker Appointments */}
-            {(applications.length > 0 || appointments.length > 0) && (
-              <div className="bg-white rounded-xl p-5 border border-[#E5E0DC] grid grid-cols-1 md:grid-cols-2 gap-5">
-                <div>
-                  <div className="flex items-center gap-2 text-[15px] font-semibold text-[#141414] mb-3">
-                    <FileText className="w-4 h-4 text-[#D71E28]" />
-                    <span>Submitted Applications</span>
-                  </div>
-                  {applications.length === 0 ? (
-                    <p className="text-[13px] text-[#665E5C]">No active business applications yet.</p>
-                  ) : (
-                    <div className="space-y-2.5">
-                      {applications.slice(0, 5).map((app) => (
-                        <div key={app.id} className="p-3 rounded-lg bg-[#FAF8F7] border border-[#EAE5E1] text-[13px]">
-                          <div className="font-semibold text-[#141414]">{app.productType}</div>
-                          <div className="text-[#3B3331]">{app.businessName} · {app.entityType}</div>
-                          <div className="text-[11.5px] text-[#5A469B] mt-0.5 tabular-nums">
-                            Ref: {app.referenceCode}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-
-                <div>
-                  <div className="flex items-center gap-2 text-[15px] font-semibold text-[#141414] mb-3">
-                    <Calendar className="w-4 h-4 text-[#5A469B]" />
-                    <span>Scheduled Banker Visits</span>
-                  </div>
-                  {appointments.length === 0 ? (
-                    <p className="text-[13px] text-[#665E5C]">No upcoming appointments scheduled.</p>
-                  ) : (
-                    <div className="space-y-2.5">
-                      {appointments.slice(0, 5).map((appt) => (
-                        <div
-                          key={appt.id}
-                          className="p-3 rounded-lg bg-[#FAF8F7] border border-[#EAE5E1] text-[13px] flex items-start justify-between gap-2"
-                        >
-                          <div>
-                            <div className="font-semibold text-[#141414]">{appt.topic}</div>
-                            <div className="text-[#3B3331]">
-                              {appt.preferredDate} at {appt.preferredTime} · {appt.meetingMode}
-                            </div>
-                            <div className="text-[11.5px] text-[#665E5C] mt-0.5">{appt.businessName}</div>
-                          </div>
-                          <button
-                            type="button"
-                            disabled={cancelingId === appt.id}
-                            onClick={() => void handleCancelAppointment(appt.id)}
-                            aria-label={`Cancel appointment for ${appt.topic}`}
-                            className="p-1.5 text-[#665E5C] hover:text-[#B31B24] rounded-md hover:bg-white transition-colors cursor-pointer shrink-0"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              </div>
-            )}
           </div>
         </div>
-          </>
-        )}
-      </div>
+      )}
     </div>
   );
 };
-
