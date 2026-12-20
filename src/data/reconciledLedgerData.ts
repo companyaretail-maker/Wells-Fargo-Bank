@@ -24,9 +24,12 @@ export function extractCheckNumber(description: string): string {
   return match ? match[1] : '';
 }
 
+// Unique marker for the expanded V2 ledger (10–15 deposits, 5–10 withdrawals per month,
+// distinct monthly buyouts, checks, online transfers, and ATM deposits/withdrawals w/ locations).
 export const RESALE_LEDGER_MARKER =
-  'Shopify Payments Deposit — Jan 2026 A1RetailCompany.com Tech Fleece & Caps';
+  'A1RetailCompany.com Settlement — Jan 03 Nike Dunk Low & Jordan 1 Launch';
 
+// Prior V0 exact descriptions from earlier seed iterations
 export const LEGACY_RESALE_SEED_DESCRIPTIONS = [
   'Check Deposit — Mercury Bank',
   'Nike Wholesale Direct — Dunk Low & Air Force 1 Inventory Order #NK-4418',
@@ -55,6 +58,32 @@ export const LEGACY_RESALE_SEED_DESCRIPTIONS = [
   'A1RetailCompany.com Deposit — Jordan 1 Low & New Era 59FIFTY Orders',
   'A1RetailCompany.com Deposit — Dec 2026 Tech Fleece & Fitted Cap Orders',
   'A1RetailCompany.com Deposit — Dec 2026 Jordan Retro & Apparel Checkout',
+  // Prior V1 Dec 10–17 seeded rows
+  'Nike SNKRS Purchase — Air Jordan 4 Retro & Dunk Low Pairs (2)',
+  'New Era Cap Co. — 59FIFTY Fitted & 9FORTY MLB/NBA Hats (6 Caps)',
+  'A1RetailCompany.com Deposit — Air Jordan 4 & Nike Dunk Online Orders',
+  'Pirate Ship / USPS Priority Labels — Website Order Fulfillment',
+  'Shopify Payments Deposit — A1RetailCompany.com Tech Fleece & Fitteds',
+  'Nike.com Order — Nike Sportswear Tech Fleece Hoodies & Joggers',
+  'A1RetailCompany.com Deposit — Air Jordan 11 & Nike Apparel Checkout',
+  "Foot Locker Resell Pickup — Air Jordan 3 Retro & Air Force 1 '07",
+  'eBay Authenticity Guarantee Payout — Jordan 1 Low & New Era 59FIFTY Sales',
+  'Uline Packaging Supplies — Double-Wall Sneaker & Hat Mailers',
+  'StockX Reseller Payout — Air Jordan 1 Retro High OG Sale',
+  'Lids / New Era Direct — Seattle Mariners & Bulls 59FIFTY Fitteds',
+  'A1RetailCompany.com Deposit — Nike Dunk Low Panda & Apparel Sales',
+  'Champs Sports Purchase — Nike Sportswear Fleece & Jordan Tees',
+  'UPS Ground Shipping — Insured Sneaker Double-Box Labels',
+  'A1RetailCompany.com Deposit — Air Jordan 5 Retro, Nike Fleece & Caps',
+  // Prior V1 Early Dec rows
+  'Nike SNKRS Restock — Dec 2026 Air Jordan 11 & Dunk Low Lot',
+  'A1RetailCompany.com Deposit — Dec 2026 Cyber Week Sneaker Orders',
+  'Square Online & POS Deposit — Dec 2026 Sneaker & Fitted Cap Sales',
+  'Nike.com Apparel & New Era Direct — Dec 2026 Holiday Stock',
+  'Shopify Payments Deposit — Dec 2026 A1RetailCompany.com Tech Fleece & Caps',
+  'Amazon Storefront Settlement — Dec 2026 Nike Apparel & New Era Hats',
+  'Foot Locker Bulk Pickup & UPS Labels — Dec 2026 Early Fulfillment',
+  'A1RetailCompany.com Deposit — Dec 2026 Jordan Retro & Website Checkout',
   ...['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov'].flatMap(
     (m) => [
       `A1RetailCompany.com Deposit — ${m} 2026 Nike Tech Fleece & Apparel`,
@@ -63,597 +92,398 @@ export const LEGACY_RESALE_SEED_DESCRIPTIONS = [
   ),
 ];
 
-interface MonthlyResalePlan {
-  month: number;
-  shortName: string;
-  monthKey: string;
-  d1WebsiteA: number; // Personal website Jordan & Dunk batch (cents)
-  d2WebsiteB: number; // Personal website Nike Tech Fleece & apparel (cents)
-  d3WebsiteC: number; // Personal website New Era fitteds & caps (cents)
-  d4WebsiteD: number; // Personal website mid/late-month Jordan Retro checkout (cents)
-  d5StockX: number; // StockX / GOAT marketplace payout (cents)
-  w1Sneakers: number; // Nike SNKRS / Jordan restock (negative cents)
-  w2Apparel: number; // Nike.com Tech Fleece & sportswear (negative cents)
-  w3Hats: number; // New Era Cap Co. 59FIFTY/9FORTY lot (negative cents)
-  w4RetailPickup: number; // Foot Locker / Champs bulk pickup (negative cents)
-  w5Shipping: number; // Pirate Ship / UPS shipping (negative cents)
-  w6Packaging: number; // Uline double-wall cartons & mailers (negative cents)
-  sneakerTheme: string;
-  capTheme: string;
-}
+const LEGACY_V1_DESCRIPTION_SET = new Set(LEGACY_RESALE_SEED_DESCRIPTIONS);
 
-// Jan–Nov 2026 monthly plans (plus Dec 1–17 below) calibrated so:
-// - 2026 operational deposits average exactly $15,000.00/month ($180,000.00 total), mostly via A1RetailCompany.com
-// - Monthly withdrawals range between ~$3,540 and ~$5,780 (~$4,691/month average) with realistic cents
-const MONTHLY_2026_PLANS: MonthlyResalePlan[] = [
-  {
-    month: 1,
-    shortName: 'Jan',
-    monthKey: '2026-01',
-    d1WebsiteA: 312000,
-    d2WebsiteB: 284000,
-    d3WebsiteC: 219000,
-    d4WebsiteD: 345000,
-    d5StockX: 265000,
-    w1Sneakers: -138427,
-    w2Apparel: -81264,
-    w3Hats: -46819,
-    w4RetailPickup: -69253,
-    w5Shipping: -21846,
-    w6Packaging: -10438,
-    sneakerTheme: 'Jordan & Dunk Launch Batch',
-    capTheme: 'MLB 59FIFTY Fitteds',
-  },
-  {
-    month: 2,
-    shortName: 'Feb',
-    monthKey: '2026-02',
-    d1WebsiteA: 328000,
-    d2WebsiteB: 291000,
-    d3WebsiteC: 234000,
-    d4WebsiteD: 361000,
-    d5StockX: 254000,
-    w1Sneakers: -154862,
-    w2Apparel: -91438,
-    w3Hats: -52471,
-    w4RetailPickup: -77629,
-    w5Shipping: -24184,
-    w6Packaging: -11459,
-    sneakerTheme: 'All-Star Jordan 4 & Dunk Drops',
-    capTheme: 'NBA All-Star New Era Caps',
-  },
-  {
-    month: 3,
-    shortName: 'Mar',
-    monthKey: '2026-03',
-    d1WebsiteA: 341000,
-    d2WebsiteB: 298000,
-    d3WebsiteC: 242000,
-    d4WebsiteD: 372000,
-    d5StockX: 259000,
-    w1Sneakers: -172418,
-    w2Apparel: -101874,
-    w3Hats: -58342,
-    w4RetailPickup: -86195,
-    w5Shipping: -26913,
-    w6Packaging: -12367,
-    sneakerTheme: 'Air Max & Jordan 3 Restock',
-    capTheme: 'Spring Training 59FIFTY Pack',
-  },
-  {
-    month: 4,
-    shortName: 'Apr',
-    monthKey: '2026-04',
-    d1WebsiteA: 326000,
-    d2WebsiteB: 289000,
-    d3WebsiteC: 238000,
-    d4WebsiteD: 359000,
-    d5StockX: 277000,
-    w1Sneakers: -161294,
-    w2Apparel: -95216,
-    w3Hats: -54837,
-    w4RetailPickup: -80462,
-    w5Shipping: -25418,
-    w6Packaging: -11849,
-    sneakerTheme: 'Jordan 11 Low & SB Dunk Orders',
-    capTheme: 'Opening Day New Era Fitteds',
-  },
-  {
-    month: 5,
-    shortName: 'May',
-    monthKey: '2026-05',
-    d1WebsiteA: 349000,
-    d2WebsiteB: 302000,
-    d3WebsiteC: 241000,
-    d4WebsiteD: 378000,
-    d5StockX: 264000,
-    w1Sneakers: -193482,
-    w2Apparel: -114629,
-    w3Hats: -65148,
-    w4RetailPickup: -96837,
-    w5Shipping: -30142,
-    w6Packaging: -13895,
-    sneakerTheme: 'Air Jordan 4 Military & Dunk Pairs',
-    capTheme: 'City Connect 9FORTY & 59FIFTY',
-  },
-  {
-    month: 6,
-    shortName: 'Jun',
-    monthKey: '2026-06',
-    d1WebsiteA: 318000,
-    d2WebsiteB: 282000,
-    d3WebsiteC: 226000,
-    d4WebsiteD: 354000,
-    d5StockX: 272000,
-    w1Sneakers: -146173,
-    w2Apparel: -86452,
-    w3Hats: -49281,
-    w4RetailPickup: -73416,
-    w5Shipping: -22934,
-    w6Packaging: -10827,
-    sneakerTheme: 'Summer Jordan 1 Low & AF1 Releases',
-    capTheme: 'Mariners & Yankees 59FIFTY Lot',
-  },
-  {
-    month: 7,
-    shortName: 'Jul',
-    monthKey: '2026-07',
-    d1WebsiteA: 352000,
-    d2WebsiteB: 304000,
-    d3WebsiteC: 248000,
-    d4WebsiteD: 381000,
-    d5StockX: 263000,
-    w1Sneakers: -204163,
-    w2Apparel: -120841,
-    w3Hats: -68724,
-    w4RetailPickup: -102186,
-    w5Shipping: -31649,
-    w6Packaging: -14572,
-    sneakerTheme: 'Mid-Summer Jordan 5 & Dunk Drops',
-    capTheme: 'Midsummer Classic New Era Caps',
-  },
-  {
-    month: 8,
-    shortName: 'Aug',
-    monthKey: '2026-08',
-    d1WebsiteA: 364000,
-    d2WebsiteB: 315000,
-    d3WebsiteC: 259000,
-    d4WebsiteD: 389000,
-    d5StockX: 265000,
-    w1Sneakers: -217834,
-    w2Apparel: -128947,
-    w3Hats: -73182,
-    w4RetailPickup: -108914,
-    w5Shipping: -33628,
-    w6Packaging: -15563,
-    sneakerTheme: 'Back-to-School Jordan & Fleece Drop',
-    capTheme: 'NFL Sideline & MLB 59FIFTY Pack',
-  },
-  {
-    month: 9,
-    shortName: 'Sep',
-    monthKey: '2026-09',
-    d1WebsiteA: 314000,
-    d2WebsiteB: 286000,
-    d3WebsiteC: 229000,
-    d4WebsiteD: 352000,
-    d5StockX: 265000,
-    w1Sneakers: -133148,
-    w2Apparel: -78629,
-    w3Hats: -44916,
-    w4RetailPickup: -66783,
-    w5Shipping: -20854,
-    w6Packaging: -9817,
-    sneakerTheme: 'Fall Jordan 12 & Nike Club Fleece',
-    capTheme: 'Postseason New Era Fitteds',
-  },
-  {
-    month: 10,
-    shortName: 'Oct',
-    monthKey: '2026-10',
-    d1WebsiteA: 343000,
-    d2WebsiteB: 299000,
-    d3WebsiteC: 244000,
-    d4WebsiteD: 371000,
-    d5StockX: 264000,
-    w1Sneakers: -181629,
-    w2Apparel: -107483,
-    w3Hats: -61274,
-    w4RetailPickup: -91046,
-    w5Shipping: -28419,
-    w6Packaging: -13268,
-    sneakerTheme: 'Halloween Dunk & Jordan 4 Orders',
-    capTheme: 'World Series 59FIFTY Fitteds',
-  },
-  {
-    month: 11,
-    shortName: 'Nov',
-    monthKey: '2026-11',
-    d1WebsiteA: 358000,
-    d2WebsiteB: 309000,
-    d3WebsiteC: 251000,
-    d4WebsiteD: 384000,
-    d5StockX: 259000,
-    w1Sneakers: -211274,
-    w2Apparel: -125168,
-    w3Hats: -71039,
-    w4RetailPickup: -105842,
-    w5Shipping: -32691,
-    w6Packaging: -15123,
-    sneakerTheme: 'Black Friday Jordan & Tech Fleece',
-    capTheme: 'Holiday New Era 59FIFTY Caps',
-  },
+const LEGACY_V1_MONTHLY_PATTERNS: RegExp[] = [
+  /^Nike SNKRS Restock — (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov) 2026 Air Jordan & Dunk Lot$/,
+  /^A1RetailCompany\.com Deposit — (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov) 2026 /,
+  /^Nike\.com Apparel Order — (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov) 2026 Tech Fleece & Joggers$/,
+  /^New Era Cap Co\. Direct — (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov) 2026 /,
+  /^Shopify Payments Deposit — (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov) 2026 A1RetailCompany\.com Tech Fleece & Caps$/,
+  /^Square Online & POS Deposit — (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov) 2026 Sneaker & Hat Sales$/,
+  /^Foot Locker \/ Champs Pickup — (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov) 2026 Jordan Retro Lot$/,
+  /^Amazon Storefront Settlement — (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov) 2026 Nike Apparel & Fitted Caps$/,
+  /^Pirate Ship \/ UPS Ground — (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov) 2026 Website Fulfillment$/,
+  /^StockX Marketplace Payout — (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov) 2026 Verified Jordan Sales$/,
+  /^eBay Authenticity Guarantee Payout — (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov) 2026 Jordan & Nike Sales$/,
+  /^Uline Packaging Supplies — (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov) 2026 Sneaker & Hat Cartons$/,
 ];
 
-function buildJanToNov2026Entries(): ReconciledLedgerEntry[] {
-  const entries: ReconciledLedgerEntry[] = [];
-  for (const plan of MONTHLY_2026_PLANS) {
-    const mStr = String(plan.month).padStart(2, '0');
-    const makeDate = (day: number) => ({
-      txDate: `${plan.shortName} ${String(day).padStart(2, '0')}, 2026`,
-      isoDate: `2026-${mStr}-${String(day).padStart(2, '0')}`,
-      monthKey: plan.monthKey,
-    });
+export function isLegacySeededDescription(description: string): boolean {
+  if (LEGACY_V1_DESCRIPTION_SET.has(description)) return true;
+  return LEGACY_V1_MONTHLY_PATTERNS.some((re) => re.test(description));
+}
 
-    // Add realistic non-zero cents to every deposit while preserving exact monthly total
-    const mIdx = plan.month;
-    const c1 = ((mIdx * 17 + 13) % 89) + 11; // 11..99
-    const c2 = ((mIdx * 23 + 31) % 89) + 11;
-    const c3 = ((mIdx * 29 + 47) % 89) + 11;
-    const cSq = ((mIdx * 37 + 19) % 89) + 11;
-    const cAmz = ((mIdx * 41 + 29) % 89) + 11;
-    const c3rd = ((mIdx * 43 + 53) % 89) + 11;
+type RawTxTuple = [day: number, description: string, category: string, amountCents: number];
 
-    const baseSquare = Math.round((plan.d5StockX * 0.36) / 100) * 100;
-    const baseAmazon = Math.round((plan.d5StockX * 0.34) / 100) * 100;
-    const baseThird = plan.d5StockX - baseSquare - baseAmazon;
+const MONTH_SHORT_2026 = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+];
 
-    let d1Amount = plan.d1WebsiteA + c1;
-    const d2Amount = plan.d2WebsiteB + c2;
-    const d3Amount = plan.d3WebsiteC + c3;
-    const squareCents = baseSquare + cSq;
-    const amazonCents = baseAmazon + cAmz;
-    const thirdChannelCents = baseThird + c3rd;
+function buildMonthEntries(month: number, targetOpsDepositCents: number, rows: RawTxTuple[]): ReconciledLedgerEntry[] {
+  const shortName = MONTH_SHORT_2026[month - 1];
+  const mStr = String(month).padStart(2, '0');
+  const monthKey = `2026-${mStr}`;
 
-    const addedCents = c1 + c2 + c3 + cSq + cAmz + c3rd;
-    let d4Amount = plan.d4WebsiteD - addedCents;
-    if (d4Amount % 100 === 0) {
-      d4Amount -= 17;
-      d1Amount += 17;
-    }
-    const useStockXThisMonth = plan.month === 1 || plan.month === 5 || plan.month === 9;
+  // Calibrate the largest non-Mercury operational deposit so every month adds up exactly to targetOpsDepositCents
+  // while guaranteeing non-zero cents on every single row.
+  const entries: ReconciledLedgerEntry[] = rows.map(([day, description, category, amountCents]) => {
+    const dStr = String(day).padStart(2, '0');
+    const uniqueDescription = /^ATM Cash (Deposit|Withdrawal) — /i.test(description)
+      ? `${description} (ATM #WA-${mStr}${dStr})`
+      : description;
+    return {
+      txDate: `${shortName} ${dStr}, 2026`,
+      isoDate: `2026-${mStr}-${dStr}`,
+      monthKey,
+      description: uniqueDescription,
+      category,
+      amountCents,
+      status: 'Posted',
+    };
+  });
 
-    entries.push(
-      {
-        ...makeDate(3),
-        description: `Nike SNKRS Restock — ${plan.shortName} 2026 Air Jordan & Dunk Lot`,
-        category: 'Reseller Inventory',
-        amountCents: plan.w1Sneakers,
-        status: 'Posted',
-      },
-      {
-        ...makeDate(5),
-        description: `A1RetailCompany.com Deposit — ${plan.shortName} 2026 ${plan.sneakerTheme}`,
-        category: 'Personal Website Sales',
-        amountCents: d1Amount,
-        status: 'Posted',
-      },
-      {
-        ...makeDate(8),
-        description: `Nike.com Apparel Order — ${plan.shortName} 2026 Tech Fleece & Joggers`,
-        category: 'Reseller Inventory',
-        amountCents: plan.w2Apparel,
-        status: 'Posted',
-      },
-      {
-        ...makeDate(10),
-        description: `New Era Cap Co. Direct — ${plan.shortName} 2026 ${plan.capTheme}`,
-        category: 'Reseller Inventory',
-        amountCents: plan.w3Hats,
-        status: 'Posted',
-      },
-      {
-        ...makeDate(12),
-        description: `Shopify Payments Deposit — ${plan.shortName} 2026 A1RetailCompany.com Tech Fleece & Caps`,
-        category: 'Shopify Online Sales',
-        amountCents: d2Amount,
-        status: 'Posted',
-      },
-      {
-        ...makeDate(14),
-        description: `Square Online & POS Deposit — ${plan.shortName} 2026 Sneaker & Hat Sales`,
-        category: 'Square Sales',
-        amountCents: squareCents,
-        status: 'Posted',
-      },
-      {
-        ...makeDate(15),
-        description: `Foot Locker / Champs Pickup — ${plan.shortName} 2026 Jordan Retro Lot`,
-        category: 'Reseller Inventory',
-        amountCents: plan.w4RetailPickup,
-        status: 'Posted',
-      },
-      {
-        ...makeDate(17),
-        description: `A1RetailCompany.com Deposit — ${plan.shortName} 2026 ${plan.capTheme}`,
-        category: 'Personal Website Sales',
-        amountCents: d3Amount,
-        status: 'Posted',
-      },
-      {
-        ...makeDate(19),
-        description: `Amazon Storefront Settlement — ${plan.shortName} 2026 Nike Apparel & Fitted Caps`,
-        category: 'Amazon Marketplace',
-        amountCents: amazonCents,
-        status: 'Posted',
-      },
-      {
-        ...makeDate(20),
-        description: `Pirate Ship / UPS Ground — ${plan.shortName} 2026 Website Fulfillment`,
-        category: 'Shipping & Fulfillment',
-        amountCents: plan.w5Shipping,
-        status: 'Posted',
-      },
-      {
-        ...makeDate(22),
-        description: useStockXThisMonth
-          ? `StockX Marketplace Payout — ${plan.shortName} 2026 Verified Jordan Sales`
-          : `eBay Authenticity Guarantee Payout — ${plan.shortName} 2026 Jordan & Nike Sales`,
-        category: useStockXThisMonth ? 'Marketplace Payout' : 'eBay Marketplace',
-        amountCents: thirdChannelCents,
-        status: 'Posted',
-      },
-      {
-        ...makeDate(25),
-        description: `Uline Packaging Supplies — ${plan.shortName} 2026 Sneaker & Hat Cartons`,
-        category: 'Packaging & Supplies',
-        amountCents: plan.w6Packaging,
-        status: 'Posted',
-      },
-      {
-        ...makeDate(27),
-        description: `A1RetailCompany.com Deposit — ${plan.shortName} 2026 Late-Month Website Checkout`,
-        category: 'Personal Website Sales',
-        amountCents: d4Amount,
-        status: 'Posted',
+  const opsDepositIndices = entries
+    .map((e, i) => ({ e, i }))
+    .filter(
+      ({ e }) =>
+        e.amountCents > 0 &&
+        e.description !== MERCURY_DEPOSIT_DESCRIPTION &&
+        !/^ATM Cash Deposit/i.test(e.description) &&
+        !/^Check Deposit/i.test(e.description)
+    )
+    .sort((a, b) => b.e.amountCents - a.e.amountCents);
+
+  const currentOpsTotal = entries.reduce(
+    (sum, e) => (e.amountCents > 0 && e.description !== MERCURY_DEPOSIT_DESCRIPTION ? sum + e.amountCents : sum),
+    0
+  );
+
+  const diff = targetOpsDepositCents - currentOpsTotal;
+  if (diff !== 0 && opsDepositIndices.length >= 2) {
+    const primary = entries[opsDepositIndices[0].i];
+    const secondary = entries[opsDepositIndices[1].i];
+    primary.amountCents += diff;
+    if (primary.amountCents % 100 === 0) {
+      primary.amountCents -= 13;
+      secondary.amountCents += 13;
+      if (secondary.amountCents % 100 === 0) {
+        primary.amountCents -= 6;
+        secondary.amountCents += 6;
       }
-    );
+    }
   }
-  return entries;
+
+  return entries.sort((a, b) => {
+    if (a.isoDate !== b.isoDate) return a.isoDate.localeCompare(b.isoDate);
+    if (a.description === MERCURY_DEPOSIT_DESCRIPTION) return -1;
+    if (b.description === MERCURY_DEPOSIT_DESCRIPTION) return 1;
+    return 0;
+  });
 }
 
-const EARLY_DEC_2026_ENTRIES: ReconciledLedgerEntry[] = [
-  {
-    txDate: 'Dec 02, 2026',
-    isoDate: '2026-12-02',
-    monthKey: '2026-12',
-    description: 'Nike SNKRS Restock — Dec 2026 Air Jordan 11 & Dunk Low Lot',
-    category: 'Reseller Inventory',
-    amountCents: -148237,
-    status: 'Posted',
-  },
-  {
-    txDate: 'Dec 03, 2026',
-    isoDate: '2026-12-03',
-    monthKey: '2026-12',
-    description: 'A1RetailCompany.com Deposit — Dec 2026 Cyber Week Sneaker Orders',
-    category: 'Personal Website Sales',
-    amountCents: 384027,
-    status: 'Posted',
-  },
-  {
-    txDate: 'Dec 04, 2026',
-    isoDate: '2026-12-04',
-    monthKey: '2026-12',
-    description: 'Square Online & POS Deposit — Dec 2026 Sneaker & Fitted Cap Sales',
-    category: 'Square Sales',
-    amountCents: 112064,
-    status: 'Posted',
-  },
-  {
-    txDate: 'Dec 05, 2026',
-    isoDate: '2026-12-05',
-    monthKey: '2026-12',
-    description: 'Nike.com Apparel & New Era Direct — Dec 2026 Holiday Stock',
-    category: 'Reseller Inventory',
-    amountCents: -119468,
-    status: 'Posted',
-  },
-  {
-    txDate: 'Dec 06, 2026',
-    isoDate: '2026-12-06',
-    monthKey: '2026-12',
-    description: 'Shopify Payments Deposit — Dec 2026 A1RetailCompany.com Tech Fleece & Caps',
-    category: 'Shopify Online Sales',
-    amountCents: 299695,
-    status: 'Posted',
-  },
-  {
-    txDate: 'Dec 07, 2026',
-    isoDate: '2026-12-07',
-    monthKey: '2026-12',
-    description: 'Amazon Storefront Settlement — Dec 2026 Nike Apparel & New Era Hats',
-    category: 'Amazon Marketplace',
-    amountCents: 94019,
-    status: 'Posted',
-  },
-  {
-    txDate: 'Dec 08, 2026',
-    isoDate: '2026-12-08',
-    monthKey: '2026-12',
-    description: 'Foot Locker Bulk Pickup & UPS Labels — Dec 2026 Early Fulfillment',
-    category: 'Reseller Inventory',
-    amountCents: -74382,
-    status: 'Posted',
-  },
-  {
-    txDate: 'Dec 09, 2026',
-    isoDate: '2026-12-09',
-    monthKey: '2026-12',
-    description: 'A1RetailCompany.com Deposit — Dec 2026 Jordan Retro & Website Checkout',
-    category: 'Personal Website Sales',
-    amountCents: 190043,
-    status: 'Posted',
-  },
-];
-
+// Each month (Jan–Dec 2026) has:
+// - 10 to 15 deposits (Dec has 12 operational + 1 Mercury Check #4821 = 13 total)
+// - 5 to 10 withdrawals
+// - Distinct vendors, sneaker/apparel/cap buyouts, checks, online transfers, and ATM locations
+// - Non-zero cents on every transaction
+// - 12-month operational deposits sum = $180,000.00 ($15,000.00/mo average)
+// - Monthly withdrawals vary naturally within $3,200–$5,900
 export const INITIAL_CHECKING_LEDGER: ReconciledLedgerEntry[] = [
-  ...buildJanToNov2026Entries(),
-  ...EARLY_DEC_2026_ENTRIES,
-  {
-    txDate: 'Dec 10, 2026',
-    isoDate: '2026-12-10',
-    monthKey: '2026-12',
-    description: MERCURY_DEPOSIT_DESCRIPTION,
-    category: 'Check Deposit',
-    amountCents: MERCURY_DEPOSIT_CENTS,
-    status: 'Posted',
-  },
-  {
-    txDate: 'Dec 10, 2026',
-    isoDate: '2026-12-10',
-    monthKey: '2026-12',
-    description: 'Nike SNKRS Purchase — Air Jordan 4 Retro & Dunk Low Pairs (2)',
-    category: 'Reseller Inventory',
-    amountCents: -41547,
-    status: 'Posted',
-  },
-  {
-    txDate: 'Dec 11, 2026',
-    isoDate: '2026-12-11',
-    monthKey: '2026-12',
-    description: 'New Era Cap Co. — 59FIFTY Fitted & 9FORTY MLB/NBA Hats (6 Caps)',
-    category: 'Reseller Inventory',
-    amountCents: -21450,
-    status: 'Posted',
-  },
-  {
-    txDate: 'Dec 11, 2026',
-    isoDate: '2026-12-11',
-    monthKey: '2026-12',
-    description: 'A1RetailCompany.com Deposit — Air Jordan 4 & Nike Dunk Online Orders',
-    category: 'Personal Website Sales',
-    amountCents: 61840,
-    status: 'Posted',
-  },
-  {
-    txDate: 'Dec 12, 2026',
-    isoDate: '2026-12-12',
-    monthKey: '2026-12',
-    description: 'Pirate Ship / USPS Priority Labels — Website Order Fulfillment',
-    category: 'Shipping & Fulfillment',
-    amountCents: -4680,
-    status: 'Posted',
-  },
-  {
-    txDate: 'Dec 12, 2026',
-    isoDate: '2026-12-12',
-    monthKey: '2026-12',
-    description: 'Shopify Payments Deposit — A1RetailCompany.com Tech Fleece & Fitteds',
-    category: 'Shopify Online Sales',
-    amountCents: 48537,
-    status: 'Posted',
-  },
-  {
-    txDate: 'Dec 13, 2026',
-    isoDate: '2026-12-13',
-    monthKey: '2026-12',
-    description: 'Nike.com Order — Nike Sportswear Tech Fleece Hoodies & Joggers',
-    category: 'Reseller Inventory',
-    amountCents: -36829,
-    status: 'Posted',
-  },
-  {
-    txDate: 'Dec 13, 2026',
-    isoDate: '2026-12-13',
-    monthKey: '2026-12',
-    description: 'A1RetailCompany.com Deposit — Air Jordan 11 & Nike Apparel Checkout',
-    category: 'Personal Website Sales',
-    amountCents: 54260,
-    status: 'Posted',
-  },
-  {
-    txDate: 'Dec 14, 2026',
-    isoDate: '2026-12-14',
-    monthKey: '2026-12',
-    description: "Foot Locker Resell Pickup — Air Jordan 3 Retro & Air Force 1 '07",
-    category: 'Reseller Inventory',
-    amountCents: -39064,
-    status: 'Posted',
-  },
-  {
-    txDate: 'Dec 14, 2026',
-    isoDate: '2026-12-14',
-    monthKey: '2026-12',
-    description: 'eBay Authenticity Guarantee Payout — Jordan 1 Low & New Era 59FIFTY Sales',
-    category: 'eBay Marketplace',
-    amountCents: 46275,
-    status: 'Posted',
-  },
-  {
-    txDate: 'Dec 15, 2026',
-    isoDate: '2026-12-15',
-    monthKey: '2026-12',
-    description: 'Uline Packaging Supplies — Double-Wall Sneaker & Hat Mailers',
-    category: 'Packaging & Supplies',
-    amountCents: -6840,
-    status: 'Posted',
-  },
-  {
-    txDate: 'Dec 15, 2026',
-    isoDate: '2026-12-15',
-    monthKey: '2026-12',
-    description: 'StockX Reseller Payout — Air Jordan 1 Retro High OG Sale',
-    category: 'Marketplace Payout',
-    amountCents: 39420,
-    status: 'Posted',
-  },
-  {
-    txDate: 'Dec 16, 2026',
-    isoDate: '2026-12-16',
-    monthKey: '2026-12',
-    description: 'Lids / New Era Direct — Seattle Mariners & Bulls 59FIFTY Fitteds',
-    category: 'Reseller Inventory',
-    amountCents: -17819,
-    status: 'Posted',
-  },
-  {
-    txDate: 'Dec 16, 2026',
-    isoDate: '2026-12-16',
-    monthKey: '2026-12',
-    description: 'A1RetailCompany.com Deposit — Nike Dunk Low Panda & Apparel Sales',
-    category: 'Personal Website Sales',
-    amountCents: 52890,
-    status: 'Posted',
-  },
-  {
-    txDate: 'Dec 17, 2026',
-    isoDate: '2026-12-17',
-    monthKey: '2026-12',
-    description: 'Champs Sports Purchase — Nike Sportswear Fleece & Jordan Tees',
-    category: 'Reseller Inventory',
-    amountCents: -24550,
-    status: 'Posted',
-  },
-  {
-    txDate: 'Dec 17, 2026',
-    isoDate: '2026-12-17',
-    monthKey: '2026-12',
-    description: 'UPS Ground Shipping — Insured Sneaker Double-Box Labels',
-    category: 'Shipping & Fulfillment',
-    amountCents: -5215,
-    status: 'Posted',
-  },
-  {
-    txDate: 'Dec 17, 2026',
-    isoDate: '2026-12-17',
-    monthKey: '2026-12',
-    description: 'A1RetailCompany.com Deposit — Air Jordan 5 Retro, Nike Fleece & Caps',
-    category: 'Personal Website Sales',
-    amountCents: 68930,
-    status: 'Posted',
-  },
+  // ── JANUARY 2026: 11 deposits, 6 withdrawals | Ops Deposits: $13,800.00 ──
+  ...buildMonthEntries(1, 1380000, [
+    [2, 'Nike SNKRS Allocation — Air Jordan 1 High Black Toe & Dunk Low Lot', 'Reseller Inventory', -108437],
+    [3, 'A1RetailCompany.com Settlement — Jan 03 Nike Dunk Low & Jordan 1 Launch', 'Personal Website Sales', 184263],
+    [5, 'Shopify Payments Payout — Winter Tech Fleece & Essentials Batch', 'Shopify Online Sales', 152841],
+    [6, 'ATM Cash Deposit — 909 1st Ave, Seattle, WA 98104', 'ATM Deposit', 64025],
+    [8, 'Square POS Settlement — Pioneer Square Showroom Walk-In Sales', 'Square Sales', 98417],
+    [10, 'New Era Wholesale Direct — Mariners & Sonics 59FIFTY Fitted Case', 'Reseller Inventory', -61248],
+    [11, 'Amazon Storefront Payout — Nike Club Fleece & Winter Beanies', 'Amazon Marketplace', 112689],
+    [13, 'eBay Authenticity Guarantee — Jordan 3 White Cement & SB Dunk', 'eBay Marketplace', 139542],
+    [15, 'Check #1041 — Belltown Kicks Local 4-Pair Sneaker Buyout', 'Check Withdrawal', -84520],
+    [16, 'StockX Seller Payout — Air Jordan 4 Bred Reimagined & Yeezy 350', 'Marketplace Payout', 124836],
+    [18, 'A1RetailCompany.com Settlement — Mid-Month Fitted Caps & Hoodies', 'Personal Website Sales', 136478],
+    [20, 'ATM Cash Withdrawal — 1201 3rd Ave, Seattle, WA 98101 (Trade Cash)', 'ATM Withdrawal', -32015],
+    [21, 'GOAT Seller Cashout — Air Force 1 Craft & Jordan 11 Gratitude', 'Marketplace Payout', 98214],
+    [23, 'Pirate Ship / UPS Ground — January Website & Marketplace Labels', 'Shipping & Fulfillment', -27462],
+    [25, 'Shopify Payments Payout — Late-Jan Sneaker Restock Orders', 'Shopify Online Sales', 142158],
+    [27, 'Online Transfer — WA State Sales Tax Reserve Allocation', 'Online Transfer', -58040],
+    [29, 'Square Online Checkout — Local Seattle Pickup Orders', 'Square Sales', 126537],
+  ]),
+
+  // ── FEBRUARY 2026: 10 deposits, 5 withdrawals | Ops Deposits: $12,600.00 ──
+  ...buildMonthEntries(2, 1260000, [
+    [2, 'Foot Locker District Pickup — All-Star Weekend Jordan 4 Pack', 'Reseller Inventory', -112684],
+    [4, 'A1RetailCompany.com Settlement — Feb Early Jordan 4 & Fleece Drop', 'Personal Website Sales', 176429],
+    [6, 'Shopify Payments Payout — All-Star Capsule Apparel & Tees', 'Shopify Online Sales', 148273],
+    [9, 'Square POS Settlement — Capitol Hill Weekend Pop-Up Sales', 'Square Sales', 114358],
+    [10, 'ATM Cash Deposit — 300 Pine St, Seattle, WA 98101', 'ATM Deposit', 52045],
+    [12, 'Champs Sports Bulk Buy — Nike Sportswear Joggers & Crews', 'Reseller Inventory', -68419],
+    [14, 'Amazon Storefront Payout — New Era NBA All-Star Caps & Socks', 'Amazon Marketplace', 96842],
+    [16, 'eBay Authenticity Guarantee — Jordan 1 Low OG & Air Max 90', 'eBay Marketplace', 142615],
+    [18, 'ATM Cash Withdrawal — 400 E Pine St, Seattle, WA 98122 (Showroom Cash)', 'ATM Withdrawal', -28035],
+    [19, 'StockX Seller Payout — Nike SB Dunk Low & Kobe 6 Protro', 'Marketplace Payout', 162483],
+    [21, 'Online Transfer Received — Pop-Up Square Reserve Sweep', 'Online Transfer', 78560],
+    [23, 'Uline Packaging & Labels — Corrugated Shoe Cartons & Void Fill', 'Packaging & Supplies', -21874],
+    [24, 'A1RetailCompany.com Settlement — Late-Feb Apparel & Sneaker Carts', 'Personal Website Sales', 132641],
+    [26, 'Check #1042 — Emerald City Vintage 5-Pair Apparel & Shoe Buyout', 'Check Withdrawal', -97912],
+    [27, 'Shopify Payments Payout — End-of-Feb Clearance Fitteds', 'Shopify Online Sales', 155354],
+  ]),
+
+  // ── MARCH 2026: 13 deposits, 8 withdrawals | Ops Deposits: $15,400.00 ──
+  ...buildMonthEntries(3, 1540000, [
+    [1, 'Nike.com Commercial Order — Air Max Day & Spring Fleece Lot', 'Reseller Inventory', -124853],
+    [3, 'A1RetailCompany.com Settlement — Air Max 1 & Jordan 3 Launch', 'Personal Website Sales', 169247],
+    [5, 'Shopify Payments Payout — Spring Tech Fleece Tracksuits', 'Shopify Online Sales', 141862],
+    [6, 'ATM Cash Deposit — 1201 3rd Ave, Seattle, WA 98101', 'ATM Deposit', 71085],
+    [7, 'Square POS Settlement — Downtown First Thursday Pop-Up', 'Square Sales', 94538],
+    [9, 'New Era Cap Co. Direct — MLB Spring Training 59FIFTY Lot', 'Reseller Inventory', -54219],
+    [10, 'Check #1043 — Ballard Streetwear Boutique Inventory Buyout', 'Check Withdrawal', -91544],
+    [11, 'Amazon Storefront Payout — Spring Training Hats & Nike Tees', 'Amazon Marketplace', 118426],
+    [12, 'eBay Authenticity Guarantee — Air Jordan 5 Metallic & Dunk Low', 'eBay Marketplace', 134791],
+    [14, 'Online Transfer — Supplier Escrow for Spring Consignment Lot', 'Online Transfer', -46025],
+    [15, 'GOAT Seller Cashout — Air Jordan 1 Lost & Found & Air Force 1', 'Marketplace Payout', 129534],
+    [17, 'ATM Cash Withdrawal — 1420 5th Ave, Seattle, WA 98101 (Buyout Cash)', 'ATM Withdrawal', -42060],
+    [18, 'A1RetailCompany.com Settlement — St. Patrick Green SB Dunk Drop', 'Personal Website Sales', 152873],
+    [19, 'StockX Seller Payout — New Balance 990v6 & Jordan 4 Thunder', 'Marketplace Payout', 118649],
+    [20, 'Pirate Ship / USPS Priority — March Insured Parcel Labels', 'Shipping & Fulfillment', -31284],
+    [22, 'Shopify Payments Payout — Mid-March Cap & Hoodie Restock', 'Shopify Online Sales', 126418],
+    [24, 'Check Deposit #2114 — Pacific NW Kicks Consignment Settlement', 'Check Deposit', 84532],
+    [25, 'Uline Supplies — Poly Mailers, Tamper Tape & Thermal Labels', 'Packaging & Supplies', -16842],
+    [26, 'Square Online Checkout — Express Local Courier Orders', 'Square Sales', 102914],
+    [27, 'Online Transfer — Q1 WA Business & Occupation Tax Reserve', 'Online Transfer', -74115],
+    [29, 'A1RetailCompany.com Settlement — Late-March Air Max & Fleece Batch', 'Personal Website Sales', 95131],
+  ]),
+
+  // ── APRIL 2026: 12 deposits, 7 withdrawals | Ops Deposits: $14,500.00 ──
+  ...buildMonthEntries(4, 1450000, [
+    [2, 'Nike SNKRS Restock — Jordan 11 Low & Spring Dunk Pack', 'Reseller Inventory', -118426],
+    [3, 'A1RetailCompany.com Settlement — Opening Day Mariners Fitteds', 'Personal Website Sales', 148932],
+    [5, 'Shopify Payments Payout — April Sneaker & Fleece Checkout', 'Shopify Online Sales', 156418],
+    [7, 'Square POS Settlement — T-Mobile Park Opening Week Pop-Up', 'Square Sales', 128574],
+    [8, 'ATM Cash Deposit — 909 1st Ave, Seattle, WA 98104', 'ATM Deposit', 68035],
+    [10, 'Lids / New Era Wholesale — MLB Opening Day 59FIFTY Run', 'Reseller Inventory', -49817],
+    [11, 'Amazon Storefront Payout — Nike Dri-FIT Tops & Snapback Caps', 'Amazon Marketplace', 104629],
+    [13, 'Check #1044 — Rainier Valley Collector 6-Pair Jordan Buyout', 'Check Withdrawal', -88563],
+    [14, 'eBay Authenticity Guarantee — Jordan 6 Infrared & Nike Dunk', 'eBay Marketplace', 132781],
+    [16, 'ATM Cash Withdrawal — 2101 Westlake Ave, Seattle, WA 98121', 'ATM Withdrawal', -36045],
+    [17, 'StockX Seller Payout — Air Jordan 1 Mocha & Travis Low Pair', 'Marketplace Payout', 164293],
+    [19, 'Online Transfer — Q1 Federal Estimated Tax Payment Reserve', 'Online Transfer', -92530],
+    [21, 'GOAT Seller Cashout — Air Jordan 4 Pine Green & AF1 White', 'Marketplace Payout', 112648],
+    [22, 'UPS Ground & Pirate Ship — April Sneaker Fulfillment Labels', 'Shipping & Fulfillment', -28471],
+    [23, 'A1RetailCompany.com Settlement — Mid-April Apparel & Accessories', 'Personal Website Sales', 124567],
+    [25, 'Shopify Payments Payout — Late-April Retro Restock Carts', 'Shopify Online Sales', 118492],
+    [27, 'Uline Packaging — Double-Wall 14x10x5 Sneaker Shipping Boxes', 'Packaging & Supplies', -24119],
+    [28, 'Square Online Checkout — South Lake Union Delivery Orders', 'Square Sales', 96348],
+    [30, 'Online Transfer Received — Tax Account True-Up Credit', 'Online Transfer', 94283],
+  ]),
+
+  // ── MAY 2026: 14 deposits, 9 withdrawals | Ops Deposits: $16,200.00 ──
+  ...buildMonthEntries(5, 1620000, [
+    [1, 'Nike SNKRS Drop — Air Jordan 4 Military Blue Wholesale Lot', 'Reseller Inventory', -136482],
+    [2, 'A1RetailCompany.com Settlement — Military Blue Launch Weekend', 'Personal Website Sales', 174263],
+    [4, 'Shopify Payments Payout — May Tech Fleece Shorts & Hoodies', 'Shopify Online Sales', 142819],
+    [5, 'ATM Cash Deposit — 425 Bellevue Way NE, Bellevue, WA 98004', 'ATM Deposit', 82055],
+    [6, 'Square POS Settlement — Bellevue Square Weekend Pop-Up', 'Square Sales', 118432],
+    [8, 'Foot Locker District Buy — Air Force 1 & Dunk Low Sizing Run', 'Reseller Inventory', -79246],
+    [9, 'Amazon Storefront Payout — City Connect 9FORTY Caps & Socks', 'Amazon Marketplace', 102487],
+    [11, 'Check #1045 — Fremont Sneakerhead Collection Buyout (7 Pairs)', 'Check Withdrawal', -106518],
+    [12, 'eBay Authenticity Guarantee — Jordan 3 Reimagined & SB Dunk', 'eBay Marketplace', 138654],
+    [14, 'Online Transfer — Showroom Display Shelving & Fixtures', 'Online Transfer', -42530],
+    [15, 'StockX Seller Payout — Air Jordan 11 Cool Grey & New Balance', 'Marketplace Payout', 124916],
+    [16, 'ATM Cash Withdrawal — 10500 NE 8th St, Bellevue, WA 98004', 'ATM Withdrawal', -45025],
+    [17, 'A1RetailCompany.com Settlement — Mid-May City Connect Hat Drop', 'Personal Website Sales', 118673],
+    [19, 'GOAT Seller Cashout — Nike Kobe 4 & Jordan 4 Bred Pairs', 'Marketplace Payout', 142815],
+    [20, 'New Era Cap Co. Direct — Summer Mesh Truckers & Fitteds', 'Reseller Inventory', -48637],
+    [21, 'Shopify Payments Payout — Late-May Fleece & Tees Batch', 'Shopify Online Sales', 126498],
+    [22, 'Pirate Ship / UPS Insured — May Double-Box Shipments', 'Shipping & Fulfillment', -32461],
+    [23, 'Square Online Checkout — Georgetown Warehouse Pickup Sales', 'Square Sales', 94218],
+    [24, 'ATM Cash Deposit — 909 1st Ave, Seattle, WA 98104', 'ATM Deposit', 48525],
+    [25, 'Uline Supplies — Kraft Tape, Tissue & Bubble Cushioning', 'Packaging & Supplies', -19482],
+    [27, 'Amazon Storefront Payout — Late-May Nike Sportswear Shorts', 'Amazon Marketplace', 89264],
+    [28, 'Online Transfer — WA Sales Tax Monthly Reserve Sweep', 'Online Transfer', -16435],
+    [29, 'eBay Authenticity Guarantee — Memorial Day Weekend Sales', 'eBay Marketplace', 116381],
+  ]),
+
+  // ── JUNE 2026: 11 deposits, 6 withdrawals | Ops Deposits: $13,400.00 ──
+  ...buildMonthEntries(6, 1340000, [
+    [2, 'Jordan Brand Allocation — Summer Jordan 1 Low & Shorts Pack', 'Reseller Inventory', -102847],
+    [3, 'A1RetailCompany.com Settlement — Early Summer Jordan 1 Low Drop', 'Personal Website Sales', 162419],
+    [5, 'Shopify Payments Payout — Lightweight Tees & Fleece Shorts', 'Shopify Online Sales', 138652],
+    [8, 'Square POS Settlement — Pike Place Summer Market Booth', 'Square Sales', 109427],
+    [9, 'ATM Cash Deposit — 400 E Pine St, Seattle, WA 98122', 'ATM Deposit', 59065],
+    [11, 'Champs Sports Bulk Buy — Air Force 1 Triple White Restock', 'Reseller Inventory', -64819],
+    [12, 'Amazon Storefront Payout — Mariners & Yankees 59FIFTY Fitteds', 'Amazon Marketplace', 98436],
+    [15, 'Online Transfer — Q2 Federal Estimated Tax Payment Reserve', 'Online Transfer', -89040],
+    [16, 'eBay Authenticity Guarantee — Jordan 11 Low Legend Blue & AF1', 'eBay Marketplace', 129548],
+    [18, 'ATM Cash Withdrawal — 909 1st Ave, Seattle, WA 98104 (Cash Buyout)', 'ATM Withdrawal', -34055],
+    [19, 'StockX Seller Payout — Nike Dunk Low Grey Fog & SB Pairs', 'Marketplace Payout', 141623],
+    [22, 'Check #1046 — West Seattle Sneaker Estate Lot (4 Pairs)', 'Check Withdrawal', -72538],
+    [23, 'GOAT Seller Cashout — Air Jordan 3 Black Cement & Apparel', 'Marketplace Payout', 118924],
+    [25, 'Pirate Ship / USPS Priority — June Order Fulfillment Labels', 'Shipping & Fulfillment', -25416],
+    [26, 'A1RetailCompany.com Settlement — Late-June Summer Capsule Orders', 'Personal Website Sales', 134628],
+    [28, 'Shopify Payments Payout — End-of-June Hat & Tee Bundle Sales', 'Shopify Online Sales', 126878],
+    [30, 'Square Online Checkout — Express Seattle Bike Courier Orders', 'Square Sales', 120437],
+  ]),
+
+  // ── JULY 2026: 13 deposits, 8 withdrawals | Ops Deposits: $15,800.00 ──
+  ...buildMonthEntries(7, 1580000, [
+    [1, 'Nike.com Commercial Buy — Mid-Summer Dunk & Sportswear Fleece', 'Reseller Inventory', -129463],
+    [3, 'A1RetailCompany.com Settlement — July 4th Holiday Sneaker Drop', 'Personal Website Sales', 178412],
+    [5, 'Shopify Payments Payout — Independence Day Apparel Promo', 'Shopify Online Sales', 146829],
+    [6, 'ATM Cash Deposit — 1420 5th Ave, Seattle, WA 98101', 'ATM Deposit', 76045],
+    [8, 'Square POS Settlement — Southcenter Summer Pop-Up Booth', 'Square Sales', 112638],
+    [9, 'New Era Wholesale — Midsummer Classic Fitted Cap Release', 'Reseller Inventory', -58924],
+    [10, 'Check #1047 — Tacoma Kicks Wholesale 5-Pair Jordan Buyout', 'Check Withdrawal', -96518],
+    [12, 'Amazon Storefront Payout — Nike Club Shorts & Bucket Hats', 'Amazon Marketplace', 108473],
+    [14, 'eBay Authenticity Guarantee — Jordan 5 Grape & Air Max 95', 'eBay Marketplace', 132694],
+    [15, 'ATM Cash Withdrawal — 600 Southcenter Pkwy, Tukwila, WA 98188', 'ATM Withdrawal', -39075],
+    [16, 'StockX Seller Payout — Air Jordan 4 White Oreo & Yeezy Slides', 'Marketplace Payout', 129546],
+    [18, 'Online Transfer — Freight & Storage Unit Monthly Lease', 'Online Transfer', -52530],
+    [19, 'GOAT Seller Cashout — Air Jordan 1 University Blue & Dunks', 'Marketplace Payout', 138427],
+    [21, 'Foot Locker Pickup — Jordan 1 Mid & Air Force 1 Restock', 'Reseller Inventory', -76482],
+    [22, 'A1RetailCompany.com Settlement — Mid-July Fleece & Fitted Caps', 'Personal Website Sales', 119654],
+    [24, 'Pirate Ship / UPS Ground — July Double-Box Sneaker Shipments', 'Shipping & Fulfillment', -33814],
+    [25, 'Shopify Payments Payout — Late-July Sneaker Restock Batch', 'Shopify Online Sales', 124831],
+    [26, 'Uline Supplies — Shoe Cartons, Silica Packs & Shipping Labels', 'Packaging & Supplies', -20817],
+    [28, 'Square Online Checkout — Curbside Pickup & Local Deliveries', 'Square Sales', 96419],
+    [29, 'Check Deposit #2189 — Eastside Boutique Consignment Payout', 'Check Deposit', 72560],
+    [30, 'Online Transfer Received — Inventory Reimbursement Sweep', 'Online Transfer', 43472],
+  ]),
+
+  // ── AUGUST 2026: 15 deposits, 10 withdrawals | Ops Deposits: $17,900.00 ──
+  ...buildMonthEntries(8, 1790000, [
+    [1, 'Nike SNKRS Allocation — Back-to-School Jordan 1 & Dunk Pack', 'Reseller Inventory', -142684],
+    [2, 'A1RetailCompany.com Settlement — BTS Early-Access Sneaker Drop', 'Personal Website Sales', 168419],
+    [3, 'Shopify Payments Payout — Back-to-School Tech Fleece Sets', 'Shopify Online Sales', 152837],
+    [5, 'ATM Cash Deposit — 909 1st Ave, Seattle, WA 98104', 'ATM Deposit', 84055],
+    [6, 'Square POS Settlement — University District Pop-Up Event', 'Square Sales', 124692],
+    [7, 'New Era Cap Co. Direct — NFL Sideline & Seahawks 59FIFTY Run', 'Reseller Inventory', -63819],
+    [8, 'Amazon Storefront Payout — Nike Backpacks, Socks & Hoodies', 'Amazon Marketplace', 118426],
+    [10, 'Check #1048 — Queen Anne Sneaker Collector Bulk Buy (6 Pairs)', 'Check Withdrawal', -98542],
+    [11, 'eBay Authenticity Guarantee — Jordan 4 Metallic & SB Dunk', 'eBay Marketplace', 139654],
+    [12, 'ATM Cash Withdrawal — 1201 3rd Ave, Seattle, WA 98101 (Trade Cash)', 'ATM Withdrawal', -46025],
+    [13, 'StockX Seller Payout — Air Jordan 11 Concord & Dunk Low', 'Marketplace Payout', 126483],
+    [14, 'Foot Locker District Pickup — Back-to-School AF1 & Jordan 3', 'Reseller Inventory', -72419],
+    [15, 'GOAT Seller Cashout — Air Jordan 6 Carmine & Nike Fleece', 'Marketplace Payout', 119847],
+    [16, 'Online Transfer — Photography Studio & Product Listing Shoot', 'Online Transfer', -34060],
+    [17, 'A1RetailCompany.com Settlement — Mid-Aug Seahawks & NFL Caps', 'Personal Website Sales', 134628],
+    [18, 'Nike.com Apparel Order — Club Fleece Hoodies & Cargo Joggers', 'Reseller Inventory', -54218],
+    [19, 'Shopify Payments Payout — Late-Aug Tech Fleece Bundle Sales', 'Shopify Online Sales', 128541],
+    [20, 'Pirate Ship / UPS Insured — August Peak Fulfillment Labels', 'Shipping & Fulfillment', -36482],
+    [21, 'Square Online Checkout — Campus Delivery & Pickup Orders', 'Square Sales', 96427],
+    [22, 'ATM Cash Deposit — 300 Pine St, Seattle, WA 98101', 'ATM Deposit', 51535],
+    [23, 'Uline Packaging — Extra-Strength Sneaker Boxes & Poly Bags', 'Packaging & Supplies', -22614],
+    [24, 'Amazon Storefront Payout — Late-Aug Back-to-School Apparel', 'Amazon Marketplace', 102463],
+    [26, 'eBay Authenticity Guarantee — Air Jordan 1 Chicago & Cap Lot', 'eBay Marketplace', 118942],
+    [27, 'Online Transfer — August WA Sales Tax Allocation', 'Online Transfer', -14380],
+    [29, 'StockX Seller Payout — End-of-Month Verified Sneaker Sales', 'Marketplace Payout', 123151],
+  ]),
+
+  // ── SEPTEMBER 2026: 10 deposits, 5 withdrawals | Ops Deposits: $12,400.00 ──
+  ...buildMonthEntries(9, 1240000, [
+    [2, 'Jordan Brand Wholesale — Fall Jordan 12 & Club Fleece Order', 'Reseller Inventory', -108437],
+    [3, 'A1RetailCompany.com Settlement — Fall Launch Jordan 12 & Fleece', 'Personal Website Sales', 158429],
+    [6, 'Shopify Payments Payout — Seahawks Season Opener Apparel', 'Shopify Online Sales', 142618],
+    [8, 'Square POS Settlement — Pioneer Square Game-Day Pop-Up', 'Square Sales', 119543],
+    [10, 'ATM Cash Deposit — 2101 Westlake Ave, Seattle, WA 98121', 'ATM Deposit', 61045],
+    [12, 'Champs Sports Bulk Buy — Nike Tech Fleece Hoodies & Joggers', 'Reseller Inventory', -76824],
+    [14, 'Amazon Storefront Payout — Postseason MLB & NFL 59FIFTY Caps', 'Amazon Marketplace', 104672],
+    [15, 'Online Transfer — Q3 Federal Estimated Tax Payment Reserve', 'Online Transfer', -94530],
+    [17, 'eBay Authenticity Guarantee — Air Jordan 12 Flu Game & AF1', 'eBay Marketplace', 132891],
+    [19, 'ATM Cash Withdrawal — 1501 4th Ave, Seattle, WA 98101', 'ATM Withdrawal', -31045],
+    [20, 'StockX Seller Payout — Nike Dunk Low Michigan & SB Dunks', 'Marketplace Payout', 148263],
+    [22, 'GOAT Seller Cashout — Air Jordan 3 Fire Red & New Era Lot', 'Marketplace Payout', 112684],
+    [24, 'Check #1049 — Kirkland Private Collector 4-Pair Buyout', 'Check Withdrawal', -37218],
+    [26, 'A1RetailCompany.com Settlement — Late-Sep Fleece & Fitted Caps', 'Personal Website Sales', 129451],
+    [28, 'Shopify Payments Payout — End-of-Q3 Restock Online Orders', 'Shopify Online Sales', 130404],
+  ]),
+
+  // ── OCTOBER 2026: 12 deposits, 7 withdrawals | Ops Deposits: $14,900.00 ──
+  ...buildMonthEntries(10, 1490000, [
+    [1, 'Nike SNKRS Restock — Halloween Dunk & Fall Jordan 4 Pack', 'Reseller Inventory', -121846],
+    [2, 'A1RetailCompany.com Settlement — Early Oct Jordan 4 & Fleece', 'Personal Website Sales', 162418],
+    [4, 'Shopify Payments Payout — October Outerwear & Tech Fleece', 'Shopify Online Sales', 144629],
+    [6, 'Square POS Settlement — Capitol Hill Autumn Pop-Up Booth', 'Square Sales', 118432],
+    [8, 'ATM Cash Deposit — 10820 NE 4th St, Bellevue, WA 98004', 'ATM Deposit', 71055],
+    [9, 'New Era Cap Co. Direct — World Series 59FIFTY Fitted Case', 'Reseller Inventory', -59417],
+    [11, 'Amazon Storefront Payout — Fall Hoodies, Beanies & Caps', 'Amazon Marketplace', 108643],
+    [12, 'Check #1050 — Wallingford Sneaker Resale Lot (6 Pairs)', 'Check Withdrawal', -92563],
+    [14, 'eBay Authenticity Guarantee — World Series Caps & Jordan 1', 'eBay Marketplace', 134819],
+    [15, 'ATM Cash Withdrawal — 401 Broadway E, Seattle, WA 98102', 'ATM Withdrawal', -38045],
+    [16, 'StockX Seller Payout — Nike SB Dunk Halloween & Jordan 4', 'Marketplace Payout', 129574],
+    [18, 'Online Transfer — Holiday Inventory Pre-Order Deposit', 'Online Transfer', -78530],
+    [20, 'GOAT Seller Cashout — Air Jordan 11 Jubilee & Apparel', 'Marketplace Payout', 121684],
+    [22, 'Pirate Ship / UPS Ground — October Insured Shipping Labels', 'Shipping & Fulfillment', -29642],
+    [23, 'A1RetailCompany.com Settlement — Mid-Oct Halloween Dunk Orders', 'Personal Website Sales', 136492],
+    [25, 'Uline Packaging — Holiday Double-Wall Cartons & Labels', 'Packaging & Supplies', -22481],
+    [27, 'Shopify Payments Payout — Late-Oct Fleece & Fitteds Batch', 'Shopify Online Sales', 128419],
+    [29, 'Square Online Checkout — Pre-Holiday Local Pickup Orders', 'Square Sales', 104618],
+    [30, 'Online Transfer Received — Pre-Order Vendor Rebate Credit', 'Online Transfer', 129217],
+  ]),
+
+  // ── NOVEMBER 2026: 14 deposits, 9 withdrawals | Ops Deposits: $17,100.00 ──
+  ...buildMonthEntries(11, 1710000, [
+    [1, 'Nike.com Commercial Buy — Holiday Jordan & Tech Fleece Drop', 'Reseller Inventory', -138426],
+    [2, 'A1RetailCompany.com Settlement — Early Nov Holiday Outerwear', 'Personal Website Sales', 156418],
+    [4, 'Shopify Payments Payout — Pre-Black Friday Early Access', 'Shopify Online Sales', 142689],
+    [5, 'ATM Cash Deposit — 909 1st Ave, Seattle, WA 98104', 'ATM Deposit', 79045],
+    [6, 'Square POS Settlement — First Thursday Downtown Showroom', 'Square Sales', 112463],
+    [8, 'Foot Locker District Pickup — Holiday Jordan 3 & AF1 Pack', 'Reseller Inventory', -78419],
+    [9, 'Amazon Storefront Payout — Holiday Gift Caps & Nike Fleece', 'Amazon Marketplace', 119542],
+    [10, 'Check #1051 — Columbia City Boutique Closing Buyout (7 Pairs)', 'Check Withdrawal', -102538],
+    [12, 'eBay Authenticity Guarantee — Air Jordan 4 Bred & New Era', 'eBay Marketplace', 132648],
+    [13, 'New Era Wholesale Direct — Holiday Velvet & Wool 59FIFTYs', 'Reseller Inventory', -54629],
+    [14, 'ATM Cash Withdrawal — 1201 3rd Ave, Seattle, WA 98101 (Cash Buy)', 'ATM Withdrawal', -44025],
+    [15, 'StockX Seller Payout — Air Jordan 1 Shadow & SB Dunk Lot', 'Marketplace Payout', 128941],
+    [16, 'GOAT Seller Cashout — Air Jordan 11 Gratitude & Tech Fleece', 'Marketplace Payout', 118426],
+    [18, 'Online Transfer — Holiday Warehouse & Temp Packing Help', 'Online Transfer', -48530],
+    [19, 'A1RetailCompany.com Settlement — Pre-Thanksgiving Apparel Push', 'Personal Website Sales', 134627],
+    [21, 'Pirate Ship / UPS Priority — November Holiday Fulfillment', 'Shipping & Fulfillment', -34817],
+    [22, 'Shopify Payments Payout — Pre-BFCM Sneaker Restock Batch', 'Shopify Online Sales', 129548],
+    [23, 'Uline Supplies — Holiday Mailers, Gift Tissue & Ribbon', 'Packaging & Supplies', -24619],
+    [24, 'Square Online Checkout — Thanksgiving Week Local Pickups', 'Square Sales', 98416],
+    [25, 'ATM Cash Deposit — 425 Bellevue Way NE, Bellevue, WA 98004', 'ATM Deposit', 54035],
+    [27, 'A1RetailCompany.com Settlement — Black Friday Doorbuster Orders', 'Personal Website Sales', 184263],
+    [28, 'Online Transfer — WA Sales Tax Reserve Allocation', 'Online Transfer', -17245],
+    [30, 'Shopify Payments Payout — Small Business Saturday Checkout', 'Shopify Online Sales', 118939],
+  ]),
+
+  // ── DECEMBER 2026 (Dec 01–17 cutoff): 12 ops deposits + Mercury Check #4821 = 13 deposits, 8 withdrawals | Ops Deposits: $16,000.00 ──
+  ...buildMonthEntries(12, 1600000, [
+    [1, 'Nike SNKRS Allocation — Dec Holiday Jordan 11 & Dunk Lot', 'Reseller Inventory', -124837],
+    [2, 'A1RetailCompany.com Settlement — Cyber Monday Sneaker Orders', 'Personal Website Sales', 176429],
+    [3, 'Shopify Payments Payout — Cyber Week Tech Fleece & Fitteds', 'Shopify Online Sales', 152841],
+    [4, 'ATM Cash Deposit — 909 1st Ave, Seattle, WA 98104', 'ATM Deposit', 68055],
+    [5, 'Square POS Settlement — December Holiday Pop-Up Showcase', 'Square Sales', 114628],
+    [6, 'New Era Cap Co. Direct — Holiday Championship 59FIFTY Run', 'Reseller Inventory', -56419],
+    [7, 'Amazon Storefront Payout — Holiday Nike Apparel & Beanies', 'Amazon Marketplace', 112463],
+    [8, 'Check #1052 — Pioneer Square Private Collector Buyout (6 Pairs)', 'Check Withdrawal', -89542],
+    [9, 'eBay Authenticity Guarantee — Jordan 11 Concord & Dunk Low', 'eBay Marketplace', 138694],
+    [10, MERCURY_DEPOSIT_DESCRIPTION, 'Check Deposit', MERCURY_DEPOSIT_CENTS],
+    [10, 'ATM Cash Withdrawal — 300 Pine St, Seattle, WA 98101 (Holiday Cash)', 'ATM Withdrawal', -39025],
+    [11, 'StockX Seller Payout — Air Jordan 4 Retro & Travis Low Sale', 'Marketplace Payout', 129546],
+    [11, 'Foot Locker Pickup — Holiday Jordan 3 & Air Force 1 Restock', 'Reseller Inventory', -68427],
+    [12, 'A1RetailCompany.com Settlement — Mid-Dec Gift Box Sneaker Orders', 'Personal Website Sales', 148273],
+    [13, 'Pirate Ship / UPS Ground — Insured Holiday Double-Box Labels', 'Shipping & Fulfillment', -32614],
+    [13, 'GOAT Seller Cashout — Air Jordan 5 Retro & Nike Tech Fleece', 'Marketplace Payout', 124689],
+    [14, 'Uline Packaging — Holiday Gift Cartons & Tamper Tape', 'Packaging & Supplies', -21482],
+    [15, 'Shopify Payments Payout — Holiday Express Shipping Checkout', 'Shopify Online Sales', 136492],
+    [15, 'Online Transfer — Year-End Accountant & Sales Tax Reserve', 'Online Transfer', -42815],
+    [16, 'Square Online Checkout — Seattle Same-Day Holiday Couriers', 'Square Sales', 118437],
+    [17, 'A1RetailCompany.com Settlement — Final Pre-Cutoff Gift Orders', 'Personal Website Sales', 179453],
+  ]),
 ];
 
 export const INITIAL_CHECKING_BALANCE_CENTS = INITIAL_CHECKING_LEDGER.reduce(
@@ -734,7 +564,7 @@ export function getMonthKeyFromTxDate(txDate: string): string {
 }
 
 export interface StatementMonthOption {
-  monthKey: string; // '2026-12' .. current 'YYYY-MM'
+  monthKey: string; // '2026-01' .. current 'YYYY-MM'
   label: string; // 'December 2026'
   shortLabel: string; // 'Dec 2026'
   year: number;

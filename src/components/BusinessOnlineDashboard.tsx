@@ -51,11 +51,15 @@ import {
 import {
   buildStatementModel,
   encodeCode39Bars,
+  exportBalanceSheetCsv,
+  exportProfitLossCsv,
   exportStatementDocx,
   exportStatementPdf,
   formatCurrencyCents,
 } from '../lib/statementExport';
 import { BrokerageWorkspace } from './BrokerageWorkspace';
+import { StatementPreviewModal } from './StatementPreviewModal';
+import { VoidedCheckModal } from './VoidedCheckModal';
 import type { DashboardNavTarget } from './Header';
 
 export type DashboardNavRequest = DashboardNavTarget & { nonce: number };
@@ -83,6 +87,7 @@ const VerificationBarcodeSvg: React.FC<{
         <svg
           viewBox={`0 0 ${totalWidth} 24`}
           preserveAspectRatio="none"
+          shapeRendering="crispEdges"
           role="img"
           aria-label={`Verification barcode ${normalized || code}`}
           className={compact ? 'h-[18px] w-[112px] block' : 'h-[24px] w-[160px] block'}
@@ -163,6 +168,19 @@ export const BusinessOnlineDashboard: React.FC<BusinessOnlineDashboardProps> = (
   const [exportingFormat, setExportingFormat] = useState<'pdf' | 'docx' | null>(null);
   const [exportNotice, setExportNotice] = useState<string | null>(null);
   const [expandedMonthKey, setExpandedMonthKey] = useState<string | null>(null);
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [previewInitMode, setPreviewInitMode] = useState<'range' | 'monthly'>('range');
+  const [previewInitSingleMonth, setPreviewInitSingleMonth] = useState(() =>
+    getCurrentMonthKey(new Date())
+  );
+  const [previewInitStartMonth, setPreviewInitStartMonth] = useState(ACCOUNT_OPEN_MONTH_KEY);
+  const [previewInitEndMonth, setPreviewInitEndMonth] = useState(() =>
+    getCurrentMonthKey(new Date())
+  );
+  const [voidedCheckOpen, setVoidedCheckOpen] = useState(false);
+  const [voidedCheckAccountId, setVoidedCheckAccountId] = useState<number | undefined>(
+    undefined
+  );
 
   // Zelle form
   const [zelleMode, setZelleMode] = useState<'send' | 'request'>('send');
@@ -564,6 +582,39 @@ export const BusinessOnlineDashboard: React.FC<BusinessOnlineDashboardProps> = (
     }
   };
 
+  const handleOpenPreview = (
+    mode: 'range' | 'monthly',
+    singleMonth?: string,
+    startMonth?: string,
+    endMonth?: string
+  ) => {
+    setPreviewInitMode(mode);
+    setPreviewInitSingleMonth(singleMonth || stmtSingleMonth);
+    setPreviewInitStartMonth(startMonth || stmtStartMonth);
+    setPreviewInitEndMonth(endMonth || stmtEndMonth);
+    setPreviewOpen(true);
+  };
+
+  const handleExportPLCsv = () => {
+    setExportNotice(null);
+    try {
+      exportProfitLossCsv(statementModel);
+      setExportNotice(`Downloaded Profit & Loss CSV for ${statementModel.periodLabel}.`);
+    } catch {
+      setLoadError('Unable to generate Profit & Loss CSV. Please try again.');
+    }
+  };
+
+  const handleExportBSCsv = () => {
+    setExportNotice(null);
+    try {
+      exportBalanceSheetCsv(statementModel);
+      setExportNotice(`Downloaded Balance Sheet CSV for ${statementModel.periodLabel}.`);
+    } catch {
+      setLoadError('Unable to generate Balance Sheet CSV. Please try again.');
+    }
+  };
+
   const handleExportMonth = async (monthKey: string, format: 'pdf' | 'docx') => {
     setExportNotice(null);
     setExportingFormat(format);
@@ -799,13 +850,26 @@ export const BusinessOnlineDashboard: React.FC<BusinessOnlineDashboardProps> = (
                 ) : (
                   <>
                     <section>
-                      <div className="flex items-center justify-between mb-2.5 px-0.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5 px-0.5">
                         <h2 className="text-[20px] font-light text-[#141414] tracking-[-0.01em]">
                           Account info
                         </h2>
-                        <span className="text-[12.5px] font-medium text-[#665E5C]">
-                          {routingAccount.name} ({routingAccount.mask})
-                        </span>
+                        <div className="flex flex-wrap items-center gap-2.5">
+                          <span className="text-[12.5px] font-medium text-[#665E5C]">
+                            {routingAccount.name} ({routingAccount.mask})
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setVoidedCheckAccountId(routingAccount.id);
+                              setVoidedCheckOpen(true);
+                            }}
+                            className="inline-flex items-center gap-1.5 bg-[#D71E28] hover:bg-[#B31B24] text-white text-[12.5px] font-semibold px-3.5 py-1.5 rounded-full transition-colors cursor-pointer whitespace-nowrap"
+                          >
+                            <ShieldCheck className="w-3.5 h-3.5" />
+                            View Voided Check
+                          </button>
+                        </div>
                       </div>
                       <div className="bg-white rounded-md border border-[#DED9D5] divide-y divide-[#EFEAE6]">
                         <div className="px-5 py-4 flex flex-wrap items-center justify-between gap-3">
@@ -2273,6 +2337,62 @@ export const BusinessOnlineDashboard: React.FC<BusinessOnlineDashboardProps> = (
                     </div>
                   </div>
 
+                  {/* Preview, Edit & Financial CSV Export Bar */}
+                  <div className="mt-3 pt-3 border-t border-[#F0ECE9] flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={loading}
+                        onClick={() =>
+                          handleOpenPreview(
+                            stmtMode,
+                            stmtSingleMonth,
+                            stmtStartMonth,
+                            stmtEndMonth
+                          )
+                        }
+                        className="inline-flex items-center gap-1.5 bg-white hover:bg-[#FAF8F7] border border-[#141414] text-[#141414] text-[12.5px] font-semibold px-4 py-1.5 rounded-full transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        Preview &amp; Edit Statement
+                      </button>
+                      <button
+                        type="button"
+                        disabled={loading || depositAccounts.length === 0}
+                        onClick={() => {
+                          setVoidedCheckAccountId(
+                            stmtAccountId === 'all' ? routingAccount?.id : stmtAccountId
+                          );
+                          setVoidedCheckOpen(true);
+                        }}
+                        className="inline-flex items-center gap-1.5 bg-[#FFF8F8] hover:bg-[#D71E28] border border-[#D71E28]/40 text-[#B31B24] hover:text-white text-[12.5px] font-semibold px-4 py-1.5 rounded-full transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        <ShieldCheck className="w-3.5 h-3.5" />
+                        Voided Check
+                      </button>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={loading}
+                        onClick={handleExportPLCsv}
+                        className="inline-flex items-center gap-1.5 bg-white hover:bg-[#F3F8F4] border border-emerald-700/40 text-emerald-800 text-[12px] font-semibold px-3.5 py-1.5 rounded-full transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        <FileSpreadsheet className="w-3.5 h-3.5" />
+                        Profit &amp; Loss (CSV)
+                      </button>
+                      <button
+                        type="button"
+                        disabled={loading}
+                        onClick={handleExportBSCsv}
+                        className="inline-flex items-center gap-1.5 bg-white hover:bg-[#F5F3FA] border border-[#5A469B]/40 text-[#493685] text-[12px] font-semibold px-3.5 py-1.5 rounded-full transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        <FileSpreadsheet className="w-3.5 h-3.5" />
+                        Balance Sheet (CSV)
+                      </button>
+                    </div>
+                  </div>
+
                   {/* Statement Summary Strip */}
                   <div className="mt-4 pt-4 border-t border-[#F0ECE9] grid grid-cols-2 sm:grid-cols-5 gap-2.5">
                     <div className="bg-[#FAF8F7] rounded px-3 py-2 border border-[#EFEAE6]">
@@ -2324,7 +2444,7 @@ export const BusinessOnlineDashboard: React.FC<BusinessOnlineDashboardProps> = (
                         Statement Business Address
                       </div>
                       <div className="font-semibold text-[#141414] mt-0.5">
-                        {statementModel.businessName} · {statementModel.businessLegalLine}
+                        {statementModel.businessName}
                       </div>
                       <div className="text-[#57534E]">
                         {statementModel.businessStreetLine}, {statementModel.businessLocationLine}
@@ -2413,6 +2533,14 @@ export const BusinessOnlineDashboard: React.FC<BusinessOnlineDashboardProps> = (
                                   </td>
                                   <td className="py-2 px-3 text-right whitespace-nowrap align-middle">
                                     <div className="inline-flex items-center gap-1.5">
+                                      <button
+                                        type="button"
+                                        disabled={loading}
+                                        onClick={() => handleOpenPreview('monthly', m.monthKey)}
+                                        className="px-2.5 py-1 rounded border border-[#141414]/25 bg-white hover:bg-[#141414] hover:text-white text-[#141414] text-[11.5px] font-semibold transition-colors cursor-pointer disabled:opacity-50"
+                                      >
+                                        Preview
+                                      </button>
                                       <button
                                         type="button"
                                         disabled={loading || exportingFormat !== null}
@@ -2570,7 +2698,7 @@ export const BusinessOnlineDashboard: React.FC<BusinessOnlineDashboardProps> = (
                       </div>
                     </div>
 
-                    <div className="flex items-center justify-between pt-1">
+                    <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
                       <button
                         type="button"
                         onClick={() => {
@@ -2581,13 +2709,26 @@ export const BusinessOnlineDashboard: React.FC<BusinessOnlineDashboardProps> = (
                       >
                         Open full Routing &amp; balance view ›
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => setAccountOverlayTab('statements')}
-                        className="text-[13px] font-semibold text-[#B31B24] hover:underline cursor-pointer"
-                      >
-                        Go to Statements &amp; Documents →
-                      </button>
+                      <div className="flex flex-wrap items-center gap-3">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setVoidedCheckAccountId(routingAccount.id);
+                            setVoidedCheckOpen(true);
+                          }}
+                          className="inline-flex items-center gap-1.5 bg-[#D71E28] hover:bg-[#B31B24] text-white text-[12.5px] font-semibold px-3.5 py-1.5 rounded-full transition-colors cursor-pointer"
+                        >
+                          <ShieldCheck className="w-3.5 h-3.5" />
+                          View Voided Check
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setAccountOverlayTab('statements')}
+                          className="text-[13px] font-semibold text-[#B31B24] hover:underline cursor-pointer"
+                        >
+                          Go to Statements &amp; Documents →
+                        </button>
+                      </div>
                     </div>
                   </div>
                 )
@@ -2596,6 +2737,28 @@ export const BusinessOnlineDashboard: React.FC<BusinessOnlineDashboardProps> = (
           </div>
         </div>
       )}
+
+      <StatementPreviewModal
+        open={previewOpen}
+        onClose={() => setPreviewOpen(false)}
+        accounts={checkingAccounts}
+        selectedAccountId={stmtAccountId}
+        transactions={transactions}
+        initialMode={previewInitMode}
+        initialSingleMonth={previewInitSingleMonth}
+        initialStartMonth={previewInitStartMonth}
+        initialEndMonth={previewInitEndMonth}
+        accountHolder={username}
+        referenceDate={sessionDate}
+      />
+
+      <VoidedCheckModal
+        open={voidedCheckOpen}
+        onClose={() => setVoidedCheckOpen(false)}
+        accounts={depositAccounts}
+        initialAccountId={voidedCheckAccountId ?? routingAccount?.id}
+        referenceDate={sessionDate}
+      />
     </div>
   );
 };

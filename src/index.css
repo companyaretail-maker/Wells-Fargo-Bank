@@ -80,3 +80,26 @@
 .wf-zelle-bg {
   background: radial-gradient(circle at 22% 45%, #006B82 0%, #00586E 52%, #004E63 100%);
 }
+
+/* Clean print isolation for Voided Check verification sheet */
+@media print {
+  body.printing-voided-check * {
+    visibility: hidden;
+  }
+  body.printing-voided-check .voided-check-print-root,
+  body.printing-voided-check .voided-check-print-root * {
+    visibility: visible;
+  }
+  body.printing-voided-check .voided-check-print-root {
+    position: fixed;
+    inset: 0;
+    background: #FFFFFF !important;
+    padding: 24px !important;
+    overflow: visible !important;
+    box-shadow: none !important;
+  }
+  body.printing-voided-check .voided-check-no-print {
+    display: none !important;
+  }
+}
+

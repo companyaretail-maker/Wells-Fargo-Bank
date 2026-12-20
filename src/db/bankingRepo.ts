@@ -12,11 +12,11 @@ import {
   ACCOUNT_OPEN_DATE_LABEL,
   INITIAL_CHECKING_BALANCE_CENTS,
   INITIAL_CHECKING_LEDGER,
-  LEGACY_RESALE_SEED_DESCRIPTIONS,
   MERCURY_DEPOSIT_CENTS,
   MERCURY_DEPOSIT_DESCRIPTION,
   RESALE_LEDGER_MARKER,
   formatShortDateLabel,
+  isLegacySeededDescription,
   parseTxDateToIso,
 } from '../data/reconciledLedgerData.ts';
 
@@ -90,8 +90,7 @@ export async function ensureStarterBusinessData(uid: string) {
       );
       const hasLegacyResaleRows = allUserTx.some(
         (row) =>
-          row.accountId === checking.id &&
-          LEGACY_RESALE_SEED_DESCRIPTIONS.includes(row.description)
+          row.accountId === checking.id && isLegacySeededDescription(row.description)
       );
       const hasResaleMarker = allUserTx.some(
         (row) =>
@@ -113,7 +112,9 @@ export async function ensureStarterBusinessData(uid: string) {
         if (row.accountId !== checking.id) return false;
         const match = INITIAL_CHECKING_LEDGER.find((e) => e.description === row.description);
         return match
-          ? row.category !== match.category || row.amountCents !== match.amountCents
+          ? row.category !== match.category ||
+              row.amountCents !== match.amountCents ||
+              row.txDate !== match.txDate
           : false;
       });
 
@@ -172,7 +173,7 @@ export async function ensureStarterBusinessData(uid: string) {
           .filter(
             (row) =>
               parseTxDateToIso(row.txDate) < ACCOUNT_OPEN_DATE_ISO ||
-              LEGACY_RESALE_SEED_DESCRIPTIONS.includes(row.description)
+              isLegacySeededDescription(row.description)
           )
           .map((row) => row.id);
 
@@ -207,10 +208,19 @@ export async function ensureStarterBusinessData(uid: string) {
 
         for (const row of remainingTx) {
           const match = INITIAL_CHECKING_LEDGER.find((e) => e.description === row.description);
-          if (match && (row.category !== match.category || row.amountCents !== match.amountCents)) {
+          if (
+            match &&
+            (row.category !== match.category ||
+              row.amountCents !== match.amountCents ||
+              row.txDate !== match.txDate)
+          ) {
             await tx
               .update(businessTransactions)
-              .set({ category: match.category, amountCents: match.amountCents })
+              .set({
+                category: match.category,
+                amountCents: match.amountCents,
+                txDate: match.txDate,
+              })
               .where(and(eq(businessTransactions.id, row.id), eq(businessTransactions.userUid, uid)));
           }
         }
