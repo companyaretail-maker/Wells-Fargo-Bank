@@ -492,7 +492,7 @@ export const StatementPreviewModal: React.FC<StatementPreviewModalProps> = ({
       {/* Body: Collapsible Editor Sidebar + Paper Preview Canvas */}
       <div className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden">
         {editOpen && (
-          <aside className="print:hidden w-full lg:w-[340px] bg-white border-b lg:border-b-0 lg:border-r border-[#DCD7D3] flex flex-col shrink-0 max-h-[42vh] lg:max-h-none overflow-hidden">
+          <aside className="print:hidden w-full lg:w-[376px] bg-white border-b lg:border-b-0 lg:border-r border-[#DCD7D3] flex flex-col shrink-0 max-h-[44vh] lg:max-h-none overflow-hidden">
             <div className="flex items-center justify-between px-3 py-2 border-b border-[#ECE7E3] bg-[#FAF8F7]">
               <div className="flex gap-1">
                 {(['dates', 'header', 'tx'] as const).map((t) => (
@@ -506,7 +506,7 @@ export const StatementPreviewModal: React.FC<StatementPreviewModalProps> = ({
                         : 'text-[#57534E] hover:bg-[#EAE5E1]'
                     }`}
                   >
-                    {t === 'dates' ? 'Dates & Months' : t === 'header' ? 'Header & Boxes' : `Items (${activePeriodTx.length})`}
+                    {t === 'dates' ? 'Dates & Months' : t === 'header' ? 'Header & Boxes' : `Edit Items (${activePeriodTx.length})`}
                   </button>
                 ))}
               </div>
@@ -1138,7 +1138,14 @@ export const StatementPreviewModal: React.FC<StatementPreviewModalProps> = ({
                                 Ending Balance: {formatCurrencyCents(month.endingBalanceCents)} · {month.txCount} {month.txCount === 1 ? 'item' : 'items'}
                               </div>
                             </div>
-                            <PreviewBarcodeSvg code={month.verificationCode} width={166} height={24} />
+                            <div className="text-right shrink-0">
+                              <div className="text-[7px] font-bold tracking-[0.06em] text-[#484442]">
+                                MONTHLY VERIFICATION REF
+                              </div>
+                              <div className="font-mono text-[9.5px] font-bold text-black mt-0.5">
+                                {month.verificationCode}
+                              </div>
+                            </div>
                           </div>
                           <div className="grid grid-cols-3 text-[8.5px] divide-x divide-[#D7D4D2]">
                             {Array.from({ length: cols }).map((_, colIdx) => {

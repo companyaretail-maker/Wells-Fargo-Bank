@@ -111,6 +111,7 @@ const LEGACY_V1_MONTHLY_PATTERNS: RegExp[] = [
 
 export function isLegacySeededDescription(description: string): boolean {
   if (LEGACY_V1_DESCRIPTION_SET.has(description)) return true;
+  if (/\(Dec 25, \d{4}\)$/.test(description)) return true;
   return LEGACY_V1_MONTHLY_PATTERNS.some((re) => re.test(description));
 }
 
@@ -154,35 +155,131 @@ function buildMonthEntries(month: number, targetOpsDepositCents: number, rows: R
     };
   });
 
-  const opsDepositIndices = entries
+  // Smoothly pull all operating deposits toward the monthly average so no deposit
+  // is unusually high or low while preserving relative ordering, non-zero cents,
+  // and exact monthly deposit totals.
+  const allOpsDepositIndices = entries
     .map((e, i) => ({ e, i }))
-    .filter(
-      ({ e }) =>
-        e.amountCents > 0 &&
-        e.description !== MERCURY_DEPOSIT_DESCRIPTION &&
-        !/^ATM Cash Deposit/i.test(e.description) &&
-        !/^Check Deposit/i.test(e.description)
-    )
-    .sort((a, b) => b.e.amountCents - a.e.amountCents);
+    .filter(({ e }) => e.amountCents > 0 && e.description !== MERCURY_DEPOSIT_DESCRIPTION);
 
-  const currentOpsTotal = entries.reduce(
-    (sum, e) => (e.amountCents > 0 && e.description !== MERCURY_DEPOSIT_DESCRIPTION ? sum + e.amountCents : sum),
-    0
-  );
+  if (allOpsDepositIndices.length > 0) {
+    const count = allOpsDepositIndices.length;
+    const rawValues = allOpsDepositIndices.map(({ e }) => e.amountCents);
+    const rawMin = Math.min(...rawValues);
+    const rawMax = Math.max(...rawValues);
+    const mean = targetOpsDepositCents / count;
+    const halfSpread = Math.min(18500, Math.max(8500, mean * 0.15));
 
-  const diff = targetOpsDepositCents - currentOpsTotal;
-  if (diff !== 0 && opsDepositIndices.length >= 2) {
-    const primary = entries[opsDepositIndices[0].i];
-    const secondary = entries[opsDepositIndices[1].i];
-    primary.amountCents += diff;
-    if (primary.amountCents % 100 === 0) {
-      primary.amountCents -= 13;
-      secondary.amountCents += 13;
-      if (secondary.amountCents % 100 === 0) {
-        primary.amountCents -= 6;
-        secondary.amountCents += 6;
+    const smoothed = allOpsDepositIndices.map(({ e }, pos) => {
+      const normalized =
+        rawMax === rawMin
+          ? (pos - (count - 1) / 2) / Math.max(1, count - 1)
+          : (e.amountCents - rawMin) / (rawMax - rawMin) - 0.5;
+      let next = Math.round(mean + normalized * 2 * halfSpread);
+      if (next % 100 === 0) next += pos % 2 === 0 ? 17 : -17;
+      return next;
+    });
+
+    let diff = targetOpsDepositCents - smoothed.reduce((s, v) => s + v, 0);
+    let cursor = 0;
+    while (diff !== 0) {
+      const idx = cursor % count;
+      const step = diff > 0 ? Math.min(diff, 37) : Math.max(diff, -37);
+      const candidate = smoothed[idx] + step;
+      if (candidate % 100 !== 0) {
+        smoothed[idx] = candidate;
+        diff -= step;
+      } else {
+        const alt = diff > 0 ? Math.max(1, step - 1) : Math.min(-1, step + 1);
+        if ((smoothed[idx] + alt) % 100 !== 0) {
+          smoothed[idx] += alt;
+          diff -= alt;
+        }
+      }
+      cursor += 1;
+      if (cursor > count * 2000) break;
+    }
+
+    for (let k = 0; k < count; k++) {
+      if (smoothed[k] % 100 === 0) {
+        const partner = (k + 1) % count;
+        smoothed[k] += 13;
+        smoothed[partner] -= 13;
+        if (smoothed[partner] % 100 === 0) {
+          smoothed[k] += 6;
+          smoothed[partner] -= 6;
+        }
       }
     }
+
+    allOpsDepositIndices.forEach(({ i }, pos) => {
+      entries[i].amountCents = smoothed[pos];
+    });
+  }
+
+  // Smoothly pull all withdrawals toward the monthly average so no withdrawal
+  // is unrealistically tiny or huge while preserving relative ordering, non-zero cents,
+  // and exact monthly withdrawal totals.
+  const withdrawalIndices = entries
+    .map((e, i) => ({ e, i }))
+    .filter(({ e }) => e.amountCents < 0);
+
+  if (withdrawalIndices.length > 0) {
+    const count = withdrawalIndices.length;
+    const rawAbs = withdrawalIndices.map(({ e }) => Math.abs(e.amountCents));
+    const targetWithdrawalAbs = rawAbs.reduce((s, v) => s + v, 0);
+    const rawMin = Math.min(...rawAbs);
+    const rawMax = Math.max(...rawAbs);
+    const mean = targetWithdrawalAbs / count;
+    // Target spread: roughly ±$165 around each month's mean (keeps withdrawals ~ $420–$860)
+    const halfSpread = Math.min(16500, Math.max(7000, mean * 0.27));
+
+    const smoothedAbs = withdrawalIndices.map(({ e }, pos) => {
+      const val = Math.abs(e.amountCents);
+      const normalized =
+        rawMax === rawMin
+          ? (pos - (count - 1) / 2) / Math.max(1, count - 1)
+          : (val - rawMin) / (rawMax - rawMin) - 0.5;
+      let next = Math.round(mean + normalized * 2 * halfSpread);
+      if (next % 100 === 0) next += pos % 2 === 0 ? 19 : -19;
+      return next;
+    });
+
+    let wDiff = targetWithdrawalAbs - smoothedAbs.reduce((s, v) => s + v, 0);
+    let wCursor = 0;
+    while (wDiff !== 0) {
+      const idx = wCursor % count;
+      const step = wDiff > 0 ? Math.min(wDiff, 29) : Math.max(wDiff, -29);
+      const candidate = smoothedAbs[idx] + step;
+      if (candidate > 10000 && candidate % 100 !== 0) {
+        smoothedAbs[idx] = candidate;
+        wDiff -= step;
+      } else {
+        const alt = wDiff > 0 ? Math.max(1, step - 1) : Math.min(-1, step + 1);
+        if (smoothedAbs[idx] + alt > 10000 && (smoothedAbs[idx] + alt) % 100 !== 0) {
+          smoothedAbs[idx] += alt;
+          wDiff -= alt;
+        }
+      }
+      wCursor += 1;
+      if (wCursor > count * 2000) break;
+    }
+
+    for (let k = 0; k < count; k++) {
+      if (smoothedAbs[k] % 100 === 0) {
+        const partner = (k + 1) % count;
+        smoothedAbs[k] += 11;
+        smoothedAbs[partner] -= 11;
+        if (smoothedAbs[partner] % 100 === 0) {
+          smoothedAbs[k] += 6;
+          smoothedAbs[partner] -= 6;
+        }
+      }
+    }
+
+    withdrawalIndices.forEach(({ i }, pos) => {
+      entries[i].amountCents = -smoothedAbs[pos];
+    });
   }
 
   return entries.sort((a, b) => {
@@ -490,6 +587,194 @@ export const INITIAL_CHECKING_BALANCE_CENTS = INITIAL_CHECKING_LEDGER.reduce(
   (sum, entry) => sum + entry.amountCents,
   0
 );
+
+const BASELINE_CUTOFF_ISO = '2026-12-17';
+
+const RUN_TO_DATE_DEPOSIT_TEMPLATES: Array<{
+  desc: (label: string, md: string) => string;
+  category: string;
+}> = [
+  {
+    desc: (label) => `A1RetailCompany.com Settlement — Direct Online Orders (${label})`,
+    category: 'Personal Website Sales',
+  },
+  {
+    desc: (label) => `Shopify Payments Payout — Sneaker & Fleece Storefront (${label})`,
+    category: 'Shopify Online Sales',
+  },
+  {
+    desc: (label) => `Square POS Settlement — Pioneer Square Showroom Sales (${label})`,
+    category: 'Square Sales',
+  },
+  {
+    desc: (label) => `Amazon Storefront Payout — Nike Apparel & Fitted Caps (${label})`,
+    category: 'Amazon Marketplace',
+  },
+  {
+    desc: (label) => `eBay Authenticity Guarantee — Verified Sneaker Sales (${label})`,
+    category: 'eBay Marketplace',
+  },
+  {
+    desc: (label) => `StockX Seller Payout — Retro Jordan & Dunk Orders (${label})`,
+    category: 'Marketplace Payout',
+  },
+  {
+    desc: (label) => `GOAT Seller Cashout — Apparel & Footwear Payout (${label})`,
+    category: 'Marketplace Payout',
+  },
+  {
+    desc: (_label, md) => `ATM Cash Deposit — 909 1st Ave, Seattle, WA 98104 (ATM #WA-${md})`,
+    category: 'ATM Deposit',
+  },
+  {
+    desc: (label) => `Square Online Checkout — Local Seattle Pickup Orders (${label})`,
+    category: 'Square Sales',
+  },
+  {
+    desc: (_label, md) => `ATM Cash Deposit — 300 Pine St, Seattle, WA 98101 (ATM #WA-${md})`,
+    category: 'ATM Deposit',
+  },
+];
+
+const RUN_TO_DATE_WITHDRAWAL_TEMPLATES: Array<{
+  desc: (label: string, md: string, chk: number) => string;
+  category: string;
+}> = [
+  {
+    desc: (label) => `Nike.com Commercial Buy — Footwear & Apparel Restock (${label})`,
+    category: 'Reseller Inventory',
+  },
+  {
+    desc: (label) => `New Era Wholesale Direct — 59FIFTY Fitted Cap Run (${label})`,
+    category: 'Reseller Inventory',
+  },
+  {
+    desc: (label) => `Pirate Ship / UPS Ground — Insured Parcel Labels (${label})`,
+    category: 'Shipping & Fulfillment',
+  },
+  {
+    desc: (label, _md, chk) => `Check #${chk} — Seattle Private Collector Buyout (${label})`,
+    category: 'Check Withdrawal',
+  },
+  {
+    desc: (label) => `Foot Locker District Buy — Retro Sizing Restock (${label})`,
+    category: 'Reseller Inventory',
+  },
+  {
+    desc: (label) => `Uline Packaging — Shipping Cartons & Tamper Tape (${label})`,
+    category: 'Packaging & Supplies',
+  },
+  {
+    desc: (_label, md) => `ATM Cash Withdrawal — 1201 3rd Ave, Seattle, WA 98101 (ATM #WA-${md})`,
+    category: 'ATM Withdrawal',
+  },
+  {
+    desc: (label) => `Online Transfer — WA State Sales Tax Reserve (${label})`,
+    category: 'Online Transfer',
+  },
+];
+
+function deterministicHash(seed: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < seed.length; i++) {
+    h ^= seed.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+/**
+ * Generates deterministic, balanced, realistic deposits and withdrawals after
+ * the 2026 baseline cutoff (Dec 17, 2026) through the live current date so the
+ * dashboard, ledger, and statements always run current to today.
+ */
+function getSeattleIsoDate(date: Date): string {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Los_Angeles',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(date);
+  const y = parts.find((p) => p.type === 'year')?.value ?? String(date.getFullYear());
+  const m = parts.find((p) => p.type === 'month')?.value ?? pad2(date.getMonth() + 1);
+  const d = parts.find((p) => p.type === 'day')?.value ?? pad2(date.getDate());
+  return `${y}-${m}-${d}`;
+}
+
+export function getCheckingLedgerThroughDate(
+  referenceDate: Date = new Date()
+): ReconciledLedgerEntry[] {
+  const refIso = getSeattleIsoDate(referenceDate);
+  if (refIso <= BASELINE_CUTOFF_ISO) {
+    return INITIAL_CHECKING_LEDGER;
+  }
+
+  const extras: ReconciledLedgerEntry[] = [];
+  const start = new Date('2026-12-18T12:00:00Z');
+  const end = new Date(`${refIso}T12:00:00Z`);
+  // Safety cap (~16 months forward) so unusual system clocks cannot stall startup
+  const maxDays = 500;
+  let dayIdx = 0;
+  let checkSeq = 1053;
+
+  while (start <= end && dayIdx < maxDays) {
+    const y = start.getUTCFullYear();
+    const m = start.getUTCMonth() + 1;
+    const d = start.getUTCDate();
+    const isoDate = `${y}-${pad2(m)}-${pad2(d)}`;
+    const monthKey = `${y}-${pad2(m)}`;
+    const txDate = `${SHORT_MONTH_NAMES[m - 1]} ${pad2(d)}, ${y}`;
+    const md = `${pad2(m)}${pad2(d)}`;
+    const h = deterministicHash(isoDate);
+
+    // Skip Christmas Day bank holiday (12/25) — no bank settlements posted
+    if (md === '1225') {
+      start.setUTCDate(start.getUTCDate() + 1);
+      dayIdx += 1;
+      continue;
+    }
+
+    // Deposit on almost every day (~2 out of 3 days, matching 10–15+ deposits/mo rhythm)
+    if (dayIdx % 3 !== 2 || (h & 3) === 0) {
+      const tpl = RUN_TO_DATE_DEPOSIT_TEMPLATES[(h + dayIdx) % RUN_TO_DATE_DEPOSIT_TEMPLATES.length];
+      let cents = 101500 + (h % 43000); // $1,015.00 – $1,445.00
+      if (cents % 100 === 0) cents += 17 + (h % 71);
+      extras.push({
+        txDate,
+        isoDate,
+        monthKey,
+        description: tpl.desc(txDate, md),
+        category: tpl.category,
+        amountCents: cents,
+        status: 'Posted',
+      });
+    }
+
+    // Withdrawal roughly every other day (~1 every 2 days, matching 7–10+ withdrawals/mo rhythm)
+    if (dayIdx % 2 === 1) {
+      const tpl =
+        RUN_TO_DATE_WITHDRAWAL_TEMPLATES[((h >>> 5) + dayIdx) % RUN_TO_DATE_WITHDRAWAL_TEMPLATES.length];
+      const useCheck = tpl.category === 'Check Withdrawal';
+      const chkNum = useCheck ? checkSeq++ : 0;
+      let cents = 43500 + ((h >>> 8) % 39000); // $435.00 – $825.00
+      if (cents % 100 === 0) cents += 13 + ((h >>> 4) % 67);
+      extras.push({
+        txDate,
+        isoDate,
+        monthKey,
+        description: tpl.desc(txDate, md, chkNum),
+        category: tpl.category,
+        amountCents: -cents,
+        status: 'Posted',
+      });
+    }
+
+    start.setUTCDate(start.getUTCDate() + 1);
+    dayIdx += 1;
+  }
+
+  return [...INITIAL_CHECKING_LEDGER, ...extras];
+}
 
 function pad2(n: number): string {
   return String(n).padStart(2, '0');

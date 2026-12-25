@@ -1517,16 +1517,19 @@ export function exportStatementPdf(model: StatementModel) {
       dbY + 42.5
     );
 
-    // Monthly crisp vector Code 39 verification barcode on right side of month banner
-    drawPdfCode39Barcode(
-      doc,
-      month.verificationCode,
-      pageWidth - margin - 188,
-      dbY + 5,
-      180,
-      27,
-      month.verificationCode
-    );
+    // Keep verification barcode strictly on Page 1; show reference code text only here
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.2);
+    doc.setTextColor(72, 68, 66);
+    doc.text('MONTHLY VERIFICATION REF', pageWidth - margin - 10, dbY + 20, {
+      align: 'right',
+    });
+    doc.setFont('courier', 'bold');
+    doc.setFontSize(8.4);
+    doc.setTextColor(0, 0, 0);
+    doc.text(month.verificationCode, pageWidth - margin - 10, dbY + 33, {
+      align: 'right',
+    });
 
     dbY += 54;
 
@@ -2970,7 +2973,6 @@ export async function exportStatementDocx(model: StatementModel) {
   ];
 
   for (const month of model.monthlyRollup) {
-    const monthBarcodePng = renderBarcodePngBytes(month.verificationCode, 1480, 248);
     monthlyDailyBalanceElements.push(
       new Table({
         width: { size: 100, type: WidthType.PERCENTAGE },
@@ -3029,26 +3031,32 @@ export async function exportStatementDocx(model: StatementModel) {
               new TableCell({
                 width: { size: 42, type: WidthType.PERCENTAGE },
                 shading: { type: ShadingType.CLEAR, color: 'auto', fill: 'F6F5F4' },
-                margins: { top: 60, bottom: 50, left: 60, right: 80 },
+                margins: { top: 80, bottom: 50, left: 60, right: 100 },
                 children: [
                   new Paragraph({
                     alignment: AlignmentType.RIGHT,
-                    children: monthBarcodePng
-                      ? [
-                          new ImageRun({
-                            type: 'png',
-                            data: monthBarcodePng,
-                            transformation: { width: 190, height: 32 },
-                          }),
-                        ]
-                      : [
-                          new TextRun({
-                            text: month.verificationCode,
-                            bold: true,
-                            size: 16,
-                            font: 'Courier New',
-                          }),
-                        ],
+                    spacing: { after: 20 },
+                    children: [
+                      new TextRun({
+                        text: 'MONTHLY VERIFICATION REF',
+                        bold: true,
+                        size: 14,
+                        color: '484442',
+                        font: 'Arial',
+                      }),
+                    ],
+                  }),
+                  new Paragraph({
+                    alignment: AlignmentType.RIGHT,
+                    children: [
+                      new TextRun({
+                        text: month.verificationCode,
+                        bold: true,
+                        size: 17,
+                        color: '000000',
+                        font: 'Courier New',
+                      }),
+                    ],
                   }),
                 ],
               }),

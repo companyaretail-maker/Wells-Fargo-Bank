@@ -684,9 +684,6 @@ export const BusinessOnlineDashboard: React.FC<BusinessOnlineDashboardProps> = (
                 <h1 className="font-serif text-[26px] sm:text-[28px] font-normal text-[#4A4542] leading-tight">
                   {dashboardTab === 'brokerage' ? 'Brokerage & Advisors' : 'Account Summary'}
                 </h1>
-                <p className="text-[12px] text-[#665E5C] mt-0.5">
-                  A1 Retail Company LLC · A1 Retail Sneaker Company · {ACCOUNT_OPEN_DATE_LABEL} – {todayLongLabel}
-                </p>
               </div>
 
               <div className="flex items-center gap-3 shrink-0">
@@ -1342,6 +1339,24 @@ export const BusinessOnlineDashboard: React.FC<BusinessOnlineDashboardProps> = (
                               <div className="flex flex-wrap items-center gap-2.5">
                                 <button
                                   type="button"
+                                  disabled={loading}
+                                  onClick={() => {
+                                    setStmtAccountId(acc.id);
+                                    setRoutingAccId(acc.id);
+                                    handleOpenPreview(
+                                      stmtMode,
+                                      stmtSingleMonth,
+                                      stmtStartMonth,
+                                      stmtEndMonth
+                                    );
+                                  }}
+                                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded bg-[#D71E28] hover:bg-[#B31B24] text-white text-[12.5px] font-semibold transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50"
+                                >
+                                  <Eye className="w-3.5 h-3.5" />
+                                  Full Statement Preview &amp; Edit
+                                </button>
+                                <button
+                                  type="button"
                                   onClick={() => {
                                     setStmtAccountId(acc.id);
                                     setRoutingAccId(acc.id);
@@ -1351,7 +1366,7 @@ export const BusinessOnlineDashboard: React.FC<BusinessOnlineDashboardProps> = (
                                   className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded border border-[#CFC9C4] bg-[#FAF9F8] hover:bg-[#F1ECE9] text-[12.5px] font-semibold text-[#3A2875] transition-colors cursor-pointer whitespace-nowrap"
                                 >
                                   <FileText className="w-3.5 h-3.5 text-[#D71E28]" />
-                                  Statements &amp; Documents
+                                  Statements &amp; Docs
                                 </button>
                                 <button
                                   type="button"
@@ -1467,7 +1482,134 @@ export const BusinessOnlineDashboard: React.FC<BusinessOnlineDashboardProps> = (
                   </div>
                 )}
 
-                {/* Account Activity Ledger (Dec 10, 2026 – Present) */}
+                {/* Dedicated Bank Statements Preview & Editor Section */}
+                {!loading && checkingAccounts.length > 0 && (
+                  <section className="bg-white rounded-md p-5 border border-[#DED9D5] shadow-xs">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <FileText className="w-4.5 h-4.5 text-[#D71E28]" />
+                          <h2 className="text-[17px] font-semibold text-[#141414]">
+                            Statements — Full Preview &amp; Editor
+                          </h2>
+                        </div>
+                        <p className="text-[12.5px] text-[#665E5C] mt-0.5">
+                          Current through <strong className="font-semibold text-[#3B3331]">{todayLongLabel}</strong> · View all 4 pages side-by-side and edit dates, months, transactions, and amounts before exporting.
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <select
+                          aria-label="Choose statement month to preview"
+                          value={stmtMode === 'monthly' ? stmtSingleMonth : 'all'}
+                          onChange={(e) => {
+                            if (e.target.value === 'all') {
+                              setStmtMode('range');
+                              setStmtStartMonth(ACCOUNT_OPEN_MONTH_KEY);
+                              setStmtEndMonth(currentMonthKey);
+                            } else {
+                              setStmtMode('monthly');
+                              setStmtSingleMonth(e.target.value);
+                            }
+                          }}
+                          className="px-2.5 py-1.5 text-[12.5px] border border-[#C7C2BF] rounded bg-white text-[#141414]"
+                        >
+                          <option value="all">Full Period ({ACCOUNT_OPEN_DATE_LABEL} – Present)</option>
+                          {monthOptionsDesc.map((m) => (
+                            <option key={m.monthKey} value={m.monthKey}>
+                              {m.label}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleOpenPreview(
+                              stmtMode,
+                              stmtSingleMonth,
+                              stmtStartMonth,
+                              stmtEndMonth
+                            )
+                          }
+                          className="inline-flex items-center gap-1.5 bg-[#D71E28] hover:bg-[#B31B24] text-white text-[12.5px] font-semibold px-4 py-1.5 rounded-full transition-colors cursor-pointer whitespace-nowrap"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                          Open Full Preview &amp; Edit
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="mt-4 pt-3.5 border-t border-[#F0ECE9] flex flex-wrap items-center justify-between gap-3 text-[12.5px]">
+                      <div className="flex flex-wrap items-center gap-5">
+                        <div>
+                          <span className="text-[#665E5C]">Period: </span>
+                          <span className="font-semibold text-[#141414]">
+                            {statementModel.periodLabel}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-[#665E5C]">Deposits ({statementModel.depositCount}): </span>
+                          <span className="font-semibold text-emerald-700 tabular-nums">
+                            +{formatCurrencyCents(statementModel.totalDepositsCents)}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-[#665E5C]">Withdrawals ({statementModel.withdrawalCount}): </span>
+                          <span className="font-semibold text-[#3B3331] tabular-nums">
+                            -{formatCurrencyCents(statementModel.totalWithdrawalsCents)}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-[#665E5C]">Ending Balance: </span>
+                          <span className="font-bold text-[#141414] tabular-nums">
+                            {formatCurrencyCents(statementModel.endingBalanceCents)}
+                          </span>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={exportingFormat !== null}
+                          onClick={handleExportPdf}
+                          className="px-3 py-1 rounded border border-[#D71E28]/35 bg-[#FFF8F8] hover:bg-[#D71E28] hover:text-white text-[#B31B24] text-[12px] font-semibold transition-colors cursor-pointer disabled:opacity-50"
+                        >
+                          {exportingFormat === 'pdf' ? 'PDF...' : 'PDF'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={exportingFormat !== null}
+                          onClick={() => void handleExportDocx()}
+                          className="px-3 py-1 rounded border border-[#CFC9C4] bg-white hover:bg-[#3B3331] hover:text-white text-[#3B3331] text-[12px] font-semibold transition-colors cursor-pointer disabled:opacity-50"
+                        >
+                          {exportingFormat === 'docx' ? 'DOCX...' : 'DOCX'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setVoidedCheckAccountId(
+                              stmtAccountId === 'all' ? routingAccount?.id : stmtAccountId
+                            );
+                            setVoidedCheckOpen(true);
+                          }}
+                          className="px-3 py-1 rounded border border-[#CFC9C4] bg-white hover:bg-[#141414] hover:text-white text-[#141414] text-[12px] font-semibold transition-colors cursor-pointer"
+                        >
+                          Voided Check
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAccountOverlayTab('statements');
+                            setAccountOverlayOpen(true);
+                          }}
+                          className="text-[12px] font-semibold text-[#5A469B] hover:underline cursor-pointer pl-1"
+                        >
+                          All Months ›
+                        </button>
+                      </div>
+                    </div>
+                  </section>
+                )}
+
+                {/* Account Activity Ledger (Jan 1, 2026 – Present) */}
                 <div
                   ref={activitySectionRef}
                   className="bg-white rounded-md p-5 border border-[#DED9D5]"
@@ -2188,19 +2330,36 @@ export const BusinessOnlineDashboard: React.FC<BusinessOnlineDashboardProps> = (
                         Download official PDF and Word (.docx) statements for A1 Retail Company LLC (909 1st Ave Ste 100, Seattle, WA 98104-1066) from {ACCOUNT_OPEN_DATE_LABEL} through {todayLongLabel}.
                       </p>
                     </div>
-                    <button
-                      type="button"
-                      onClick={handleApplyToPresent}
-                      className={`px-3 py-1.5 text-[12px] font-semibold rounded border transition-colors cursor-pointer ${
-                        stmtMode === 'range' &&
-                        stmtStartMonth === ACCOUNT_OPEN_MONTH_KEY &&
-                        stmtEndMonth === currentMonthKey
-                          ? 'bg-[#3B3331] text-white border-[#3B3331]'
-                          : 'bg-white text-[#3B3331] border-[#D7D2CE] hover:bg-[#F6F4F2]'
-                      }`}
-                    >
-                      {ACCOUNT_OPEN_DATE_LABEL} – Present
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleOpenPreview(
+                            stmtMode,
+                            stmtSingleMonth,
+                            stmtStartMonth,
+                            stmtEndMonth
+                          )
+                        }
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-[12px] font-semibold rounded-full bg-[#D71E28] hover:bg-[#B31B24] text-white transition-colors cursor-pointer"
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        Full 4-Page Preview &amp; Edit
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleApplyToPresent}
+                        className={`px-3 py-1.5 text-[12px] font-semibold rounded border transition-colors cursor-pointer ${
+                          stmtMode === 'range' &&
+                          stmtStartMonth === ACCOUNT_OPEN_MONTH_KEY &&
+                          stmtEndMonth === currentMonthKey
+                            ? 'bg-[#3B3331] text-white border-[#3B3331]'
+                            : 'bg-white text-[#3B3331] border-[#D7D2CE] hover:bg-[#F6F4F2]'
+                        }`}
+                      >
+                        {ACCOUNT_OPEN_DATE_LABEL} – Present
+                      </button>
+                    </div>
                   </div>
 
                   <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">

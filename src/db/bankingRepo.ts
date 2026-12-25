@@ -10,21 +10,20 @@ import {
 import {
   ACCOUNT_OPEN_DATE_ISO,
   ACCOUNT_OPEN_DATE_LABEL,
-  INITIAL_CHECKING_BALANCE_CENTS,
-  INITIAL_CHECKING_LEDGER,
   MERCURY_DEPOSIT_CENTS,
   MERCURY_DEPOSIT_DESCRIPTION,
   RESALE_LEDGER_MARKER,
   formatShortDateLabel,
+  getCheckingLedgerThroughDate,
   isLegacySeededDescription,
   parseTxDateToIso,
 } from '../data/reconciledLedgerData.ts';
 
 const CHECKING_ACCOUNT_DETAILS = {
-  accountCode: 'chk-2946',
+  accountCode: 'chk-5662',
   name: 'Initiate Business Checking',
-  mask: '...2946',
-  accountNumber: '6567962946',
+  mask: '...5662',
+  accountNumber: '1705875662',
   achRoutingNumber: '125008547',
   domesticWireRoutingNumber: '121000248',
   internationalSwiftCode: 'WFBIUS6S',
@@ -59,6 +58,9 @@ export async function getOrCreateUser(uid: string, email: string, displayName?: 
 
 export async function ensureStarterBusinessData(uid: string) {
   try {
+    const targetLedger = getCheckingLedgerThroughDate(new Date());
+    const targetBalanceCents = targetLedger.reduce((sum, entry) => sum + entry.amountCents, 0);
+
     const existing = await db
       .select()
       .from(businessAccounts)
@@ -108,9 +110,14 @@ export async function ensureStarterBusinessData(uid: string) {
         checking.detailLabel !== 'Account Opened' ||
         checking.detailValue !== ACCOUNT_OPEN_DATE_LABEL;
 
+      const targetByDescription = new Map(targetLedger.map((e) => [e.description, e]));
+      const existingCheckingDescriptions = new Set(
+        allUserTx.filter((row) => row.accountId === checking.id).map((row) => row.description)
+      );
+
       const hasOutdatedSeedEntry = allUserTx.some((row) => {
         if (row.accountId !== checking.id) return false;
-        const match = INITIAL_CHECKING_LEDGER.find((e) => e.description === row.description);
+        const match = targetByDescription.get(row.description);
         return match
           ? row.category !== match.category ||
               row.amountCents !== match.amountCents ||
@@ -118,11 +125,16 @@ export async function ensureStarterBusinessData(uid: string) {
           : false;
       });
 
+      const hasMissingRunToDateEntries = targetLedger.some(
+        (entry) => !existingCheckingDescriptions.has(entry.description)
+      );
+
       const needsLedgerMigration =
         hasLegacyAccounts ||
         hasPreOpenTx ||
         hasLegacyResaleRows ||
         hasOutdatedSeedEntry ||
+        hasMissingRunToDateEntries ||
         mercuryMatches.length !== 1 ||
         !hasResaleMarker;
 
@@ -207,7 +219,7 @@ export async function ensureStarterBusinessData(uid: string) {
         }
 
         for (const row of remainingTx) {
-          const match = INITIAL_CHECKING_LEDGER.find((e) => e.description === row.description);
+          const match = targetByDescription.get(row.description);
           if (
             match &&
             (row.category !== match.category ||
@@ -226,7 +238,7 @@ export async function ensureStarterBusinessData(uid: string) {
         }
 
         const existingDescriptions = new Set(remainingTx.map((row) => row.description));
-        const missingLedgerEntries = INITIAL_CHECKING_LEDGER.filter(
+        const missingLedgerEntries = targetLedger.filter(
           (entry) => !existingDescriptions.has(entry.description)
         );
 
@@ -308,8 +320,8 @@ export async function ensureStarterBusinessData(uid: string) {
             domesticWireRoutingNumber: CHECKING_ACCOUNT_DETAILS.domesticWireRoutingNumber,
             internationalSwiftCode: CHECKING_ACCOUNT_DETAILS.internationalSwiftCode,
             accountType: 'checking',
-            balanceCents: INITIAL_CHECKING_BALANCE_CENTS,
-            availableCents: INITIAL_CHECKING_BALANCE_CENTS,
+            balanceCents: targetBalanceCents,
+            availableCents: targetBalanceCents,
             detailLabel: 'Account Opened',
             detailValue: ACCOUNT_OPEN_DATE_LABEL,
           },
@@ -317,7 +329,7 @@ export async function ensureStarterBusinessData(uid: string) {
         .returning();
 
       await tx.insert(businessTransactions).values(
-        INITIAL_CHECKING_LEDGER.map((entry) => ({
+        targetLedger.map((entry) => ({
           userUid: uid,
           accountId: checkingAcc.id,
           txDate: entry.txDate,
