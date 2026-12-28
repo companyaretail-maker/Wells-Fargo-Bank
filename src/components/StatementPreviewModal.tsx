@@ -1049,48 +1049,58 @@ export const StatementPreviewModal: React.FC<StatementPreviewModalProps> = ({
 
                 <div className="border-t-[3px] border-black pt-2 mt-4">
                   <h3 className="font-bold text-[12.5px] mb-2">Transaction history</h3>
-                  <table className="w-full border-collapse text-[8.8px]">
+                  <table className="w-full table-fixed border-collapse text-[8.8px]">
+                    <colgroup>
+                      <col className="w-[9%]" />
+                      <col className="w-[9%]" />
+                      <col className="w-[43%]" />
+                      <col className="w-[13%]" />
+                      <col className="w-[13%]" />
+                      <col className="w-[13%]" />
+                    </colgroup>
                     <thead>
-                      <tr className="border-y-[1.5px] border-black text-left font-bold">
-                        <th className="py-1.5 pr-2 w-[9%]">Date</th>
-                        <th className="py-1.5 px-1 text-center w-[9%]">Check<br />Number</th>
-                        <th className="py-1.5 px-2 w-[45%]">Description</th>
-                        <th className="py-1.5 px-1.5 text-right w-[12%]">Deposits/<br />Credits</th>
-                        <th className="py-1.5 px-1.5 text-right w-[12%]">Withdrawals/<br />Debits</th>
-                        <th className="py-1.5 pl-1.5 text-right w-[13%]">Ending daily<br />balance</th>
+                      <tr className="border-y-[1.5px] border-black font-bold align-bottom">
+                        <th className="py-1.5 pr-1.5 text-left">Date</th>
+                        <th className="py-1.5 px-1 text-center">Check<br />Number</th>
+                        <th className="py-1.5 px-2 text-left">Description</th>
+                        <th className="py-1.5 px-1.5 text-right">Deposits/<br />Credits</th>
+                        <th className="py-1.5 px-1.5 text-right">Withdrawals/<br />Debits</th>
+                        <th className="py-1.5 pl-1.5 text-right">Ending daily<br />balance</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#D7D4D2]">
                       {model.rows.length === 0 ? (
                         <tr>
-                          <td className="py-2">{model.startShortSlash}</td>
-                          <td />
-                          <td className="py-2 px-2 italic">No posted transactions in this period.</td>
-                          <td />
-                          <td />
-                          <td className="py-2 text-right font-bold tabular-nums">
+                          <td className="py-2 pr-1.5 text-left whitespace-nowrap">{model.startShortSlash}</td>
+                          <td className="py-2 px-1 text-center" />
+                          <td className="py-2 px-2 italic text-left">No posted transactions in this period.</td>
+                          <td className="py-2 px-1.5 text-right" />
+                          <td className="py-2 px-1.5 text-right" />
+                          <td className="py-2 pl-1.5 text-right font-bold tabular-nums whitespace-nowrap">
                             {formatPlainNumberCents(model.endingBalanceCents)}
                           </td>
                         </tr>
                       ) : (
                         model.rows.map((row, idx) => (
                           <tr key={row.id} className={idx % 2 === 1 ? 'bg-[#F7F7F8]' : ''}>
-                            <td className="py-1 pr-2 tabular-nums whitespace-nowrap align-top">
+                            <td className="py-1 pr-1.5 text-left tabular-nums whitespace-nowrap align-top">
                               {row.shortSlashDate}
                             </td>
-                            <td className="py-1 px-1 text-center tabular-nums align-top">
+                            <td className="py-1 px-1 text-center tabular-nums whitespace-nowrap align-top">
                               {row.checkNumber}
                             </td>
-                            <td className="py-1 px-2 leading-[1.3]">{row.description}</td>
-                            <td className="py-1 px-1.5 text-right tabular-nums align-top">
+                            <td className="py-1 px-2 text-left leading-[1.3] break-words align-top">
+                              {row.description}
+                            </td>
+                            <td className="py-1 px-1.5 text-right tabular-nums whitespace-nowrap align-top">
                               {row.amountCents >= 0 ? formatPlainNumberCents(row.amountCents) : ''}
                             </td>
-                            <td className="py-1 px-1.5 text-right tabular-nums align-top">
+                            <td className="py-1 px-1.5 text-right tabular-nums whitespace-nowrap align-top">
                               {row.amountCents < 0
                                 ? formatPlainNumberCents(Math.abs(row.amountCents))
                                 : ''}
                             </td>
-                            <td className="py-1 pl-1.5 text-right font-bold tabular-nums align-top">
+                            <td className="py-1 pl-1.5 text-right font-bold tabular-nums whitespace-nowrap align-top">
                               {formatPlainNumberCents(row.runningBalanceCents)}
                             </td>
                           </tr>
@@ -1099,16 +1109,16 @@ export const StatementPreviewModal: React.FC<StatementPreviewModalProps> = ({
                     </tbody>
                     <tfoot>
                       <tr className="border-y-[1.5px] border-black bg-[#F6F6F7] font-bold">
-                        <td className="py-1.5" />
-                        <td />
-                        <td className="py-1.5 px-2">Totals</td>
-                        <td className="py-1.5 px-1.5 text-right tabular-nums">
+                        <td className="py-1.5 pr-1.5" />
+                        <td className="py-1.5 px-1" />
+                        <td className="py-1.5 px-2 text-left">Totals</td>
+                        <td className="py-1.5 px-1.5 text-right tabular-nums whitespace-nowrap">
                           {formatPlainNumberCents(model.totalDepositsCents)}
                         </td>
-                        <td className="py-1.5 px-1.5 text-right tabular-nums">
+                        <td className="py-1.5 px-1.5 text-right tabular-nums whitespace-nowrap">
                           {formatPlainNumberCents(model.totalWithdrawalsCents)}
                         </td>
-                        <td className="py-1.5 pl-1.5 text-right tabular-nums">
+                        <td className="py-1.5 pl-1.5 text-right tabular-nums whitespace-nowrap">
                           {formatPlainNumberCents(model.endingBalanceCents)}
                         </td>
                       </tr>

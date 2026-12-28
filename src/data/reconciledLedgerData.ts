@@ -27,11 +27,12 @@ export function extractCheckNumber(description: string): string {
 // Unique marker for the expanded V2 ledger (10–15 deposits, 5–10 withdrawals per month,
 // distinct monthly buyouts, checks, online transfers, and ATM deposits/withdrawals w/ locations).
 export const RESALE_LEDGER_MARKER =
-  'A1RetailCompany.com Settlement — Jan 03 Nike Dunk Low & Jordan 1 Launch';
+  'a1sneakersco.onhercules.app Settlement — Jan 03 Nike Dunk Low & Jordan 1 Launch';
 
 // Prior V0 exact descriptions from earlier seed iterations
 export const LEGACY_RESALE_SEED_DESCRIPTIONS = [
   'Check Deposit — Mercury Bank',
+  MERCURY_DEPOSIT_DESCRIPTION,
   'Nike Wholesale Direct — Dunk Low & Air Force 1 Inventory Order #NK-4418',
   'StockX Marketplace Payout — Air Jordan 1 Retro High OG & Jordan 4 Sales',
   'New Era Cap Co. Wholesale — 59FIFTY Fitted & 9FORTY Caps Restock',
@@ -112,6 +113,7 @@ const LEGACY_V1_MONTHLY_PATTERNS: RegExp[] = [
 export function isLegacySeededDescription(description: string): boolean {
   if (LEGACY_V1_DESCRIPTION_SET.has(description)) return true;
   if (/\(Dec 25, \d{4}\)$/.test(description)) return true;
+  if (/^A1RetailCompany\.com Settlement — /i.test(description)) return true;
   return LEGACY_V1_MONTHLY_PATTERNS.some((re) => re.test(description));
 }
 
@@ -132,7 +134,12 @@ const MONTH_SHORT_2026 = [
   'Dec',
 ];
 
-function buildMonthEntries(month: number, targetOpsDepositCents: number, rows: RawTxTuple[]): ReconciledLedgerEntry[] {
+function buildMonthEntries(
+  month: number,
+  targetOpsDepositCents: number,
+  rows: RawTxTuple[],
+  depositBounds?: { minCents: number; maxCents: number }
+): ReconciledLedgerEntry[] {
   const shortName = MONTH_SHORT_2026[month - 1];
   const mStr = String(month).padStart(2, '0');
   const monthKey = `2026-${mStr}`;
@@ -155,49 +162,68 @@ function buildMonthEntries(month: number, targetOpsDepositCents: number, rows: R
     };
   });
 
-  // Smoothly pull all operating deposits toward the monthly average so no deposit
-  // is unusually high or low while preserving relative ordering, non-zero cents,
-  // and exact monthly deposit totals.
+  // Distribute operating deposits across a natural mix of lower ($300s–$900s) and
+  // higher ($1,000s–$2,300s) amounts while preserving relative ordering (smaller
+  // ATM/Square payouts lower, larger launches higher), non-zero cents, and exact
+  // monthly deposit totals.
   const allOpsDepositIndices = entries
     .map((e, i) => ({ e, i }))
     .filter(({ e }) => e.amountCents > 0 && e.description !== MERCURY_DEPOSIT_DESCRIPTION);
 
   if (allOpsDepositIndices.length > 0) {
     const count = allOpsDepositIndices.length;
-    const rawValues = allOpsDepositIndices.map(({ e }) => e.amountCents);
-    const rawMin = Math.min(...rawValues);
-    const rawMax = Math.max(...rawValues);
     const mean = targetOpsDepositCents / count;
-    const halfSpread = Math.min(18500, Math.max(8500, mean * 0.15));
+    // Order by raw deposit value (tie-break by entry index) so relative ordering stays natural
+    const ordered = allOpsDepositIndices
+      .map((item, pos) => ({ ...item, pos }))
+      .sort((a, b) => a.e.amountCents - b.e.amountCents || a.i - b.i);
 
-    const smoothed = allOpsDepositIndices.map(({ e }, pos) => {
-      const normalized =
-        rawMax === rawMin
-          ? (pos - (count - 1) / 2) / Math.max(1, count - 1)
-          : (e.amountCents - rawMin) / (rawMax - rawMin) - 0.5;
-      let next = Math.round(mean + normalized * 2 * halfSpread);
+    const hardMin = depositBounds?.minCents ?? 21500;
+    const hardMax = depositBounds?.maxCents ?? 268000;
+    const minCents = depositBounds
+      ? depositBounds.minCents
+      : Math.max(24500, Math.round(mean * 0.27));
+    const maxCents = depositBounds
+      ? depositBounds.maxCents
+      : Math.min(265000, Math.round(mean * 1.73));
+    const smoothed = new Array<number>(count);
+
+    ordered.forEach(({ pos, e }, rankIdx) => {
+      const t = count === 1 ? 0.5 : rankIdx / (count - 1);
+      // Slight deterministic organic wobble so amounts don't look evenly spaced
+      const wobbleSpan = depositBounds ? 6500 : 10500;
+      const wobble =
+        (deterministicHash(`${monthKey}:${e.isoDate}:${e.description}`) % (wobbleSpan * 2 + 1)) -
+        wobbleSpan;
+      const base = minCents + t * (maxCents - minCents);
+      let next = Math.round(base + wobble);
+      if (next < hardMin) next = hardMin + (deterministicHash(e.description) % 6800);
+      if (next > hardMax) next = hardMax - (deterministicHash(e.description) % 6800);
       if (next % 100 === 0) next += pos % 2 === 0 ? 17 : -17;
-      return next;
+      smoothed[pos] = next;
     });
 
+    // Rebalance back to the exact monthly targetOpsDepositCents while keeping bounds & non-zero cents
     let diff = targetOpsDepositCents - smoothed.reduce((s, v) => s + v, 0);
     let cursor = 0;
     while (diff !== 0) {
       const idx = cursor % count;
-      const step = diff > 0 ? Math.min(diff, 37) : Math.max(diff, -37);
+      const stepMag = Math.min(Math.abs(diff), 197);
+      const step = diff > 0 ? stepMag : -stepMag;
       const candidate = smoothed[idx] + step;
-      if (candidate % 100 !== 0) {
+      if (candidate >= hardMin && candidate <= hardMax && candidate % 100 !== 0) {
         smoothed[idx] = candidate;
         diff -= step;
       } else {
         const alt = diff > 0 ? Math.max(1, step - 1) : Math.min(-1, step + 1);
-        if ((smoothed[idx] + alt) % 100 !== 0) {
-          smoothed[idx] += alt;
+        const altCand = smoothed[idx] + alt;
+        if (altCand >= hardMin && altCand <= hardMax && altCand % 100 !== 0) {
+          smoothed[idx] = altCand;
           diff -= alt;
         }
       }
       cursor += 1;
-      if (cursor > count * 2000) break;
+      if (cursor > count * 5000) break;
     }
 
     for (let k = 0; k < count; k++) {
@@ -291,7 +317,7 @@ function buildMonthEntries(month: number, targetOpsDepositCents: number, rows: R
 }
 
 // Each month (Jan–Dec 2026) has:
-// - 10 to 15 deposits (Dec has 12 operational + 1 Mercury Check #4821 = 13 total)
+// - 10 to 15 deposits
 // - 5 to 10 withdrawals
 // - Distinct vendors, sneaker/apparel/cap buyouts, checks, online transfers, and ATM locations
 // - Non-zero cents on every transaction
@@ -301,7 +327,7 @@ export const INITIAL_CHECKING_LEDGER: ReconciledLedgerEntry[] = [
   // ── JANUARY 2026: 11 deposits, 6 withdrawals | Ops Deposits: $13,800.00 ──
   ...buildMonthEntries(1, 1380000, [
     [2, 'Nike SNKRS Allocation — Air Jordan 1 High Black Toe & Dunk Low Lot', 'Reseller Inventory', -108437],
-    [3, 'A1RetailCompany.com Settlement — Jan 03 Nike Dunk Low & Jordan 1 Launch', 'Personal Website Sales', 184263],
+    [3, 'a1sneakersco.onhercules.app Settlement — Jan 03 Nike Dunk Low & Jordan 1 Launch', 'Personal Website Sales', 184263],
     [5, 'Shopify Payments Payout — Winter Tech Fleece & Essentials Batch', 'Shopify Online Sales', 152841],
     [6, 'ATM Cash Deposit — 909 1st Ave, Seattle, WA 98104', 'ATM Deposit', 64025],
     [8, 'Square POS Settlement — Pioneer Square Showroom Walk-In Sales', 'Square Sales', 98417],
@@ -310,7 +336,7 @@ export const INITIAL_CHECKING_LEDGER: ReconciledLedgerEntry[] = [
     [13, 'eBay Authenticity Guarantee — Jordan 3 White Cement & SB Dunk', 'eBay Marketplace', 139542],
     [15, 'Check #1041 — Belltown Kicks Local 4-Pair Sneaker Buyout', 'Check Withdrawal', -84520],
     [16, 'StockX Seller Payout — Air Jordan 4 Bred Reimagined & Yeezy 350', 'Marketplace Payout', 124836],
-    [18, 'A1RetailCompany.com Settlement — Mid-Month Fitted Caps & Hoodies', 'Personal Website Sales', 136478],
+    [18, 'a1sneakersco.onhercules.app Settlement — Mid-Month Fitted Caps & Hoodies', 'Personal Website Sales', 136478],
     [20, 'ATM Cash Withdrawal — 1201 3rd Ave, Seattle, WA 98101 (Trade Cash)', 'ATM Withdrawal', -32015],
     [21, 'GOAT Seller Cashout — Air Force 1 Craft & Jordan 11 Gratitude', 'Marketplace Payout', 98214],
     [23, 'Pirate Ship / UPS Ground — January Website & Marketplace Labels', 'Shipping & Fulfillment', -27462],
@@ -322,7 +348,7 @@ export const INITIAL_CHECKING_LEDGER: ReconciledLedgerEntry[] = [
   // ── FEBRUARY 2026: 10 deposits, 5 withdrawals | Ops Deposits: $12,600.00 ──
   ...buildMonthEntries(2, 1260000, [
     [2, 'Foot Locker District Pickup — All-Star Weekend Jordan 4 Pack', 'Reseller Inventory', -112684],
-    [4, 'A1RetailCompany.com Settlement — Feb Early Jordan 4 & Fleece Drop', 'Personal Website Sales', 176429],
+    [4, 'a1sneakersco.onhercules.app Settlement — Feb Early Jordan 4 & Fleece Drop', 'Personal Website Sales', 176429],
     [6, 'Shopify Payments Payout — All-Star Capsule Apparel & Tees', 'Shopify Online Sales', 148273],
     [9, 'Square POS Settlement — Capitol Hill Weekend Pop-Up Sales', 'Square Sales', 114358],
     [10, 'ATM Cash Deposit — 300 Pine St, Seattle, WA 98101', 'ATM Deposit', 52045],
@@ -333,7 +359,7 @@ export const INITIAL_CHECKING_LEDGER: ReconciledLedgerEntry[] = [
     [19, 'StockX Seller Payout — Nike SB Dunk Low & Kobe 6 Protro', 'Marketplace Payout', 162483],
     [21, 'Online Transfer Received — Pop-Up Square Reserve Sweep', 'Online Transfer', 78560],
     [23, 'Uline Packaging & Labels — Corrugated Shoe Cartons & Void Fill', 'Packaging & Supplies', -21874],
-    [24, 'A1RetailCompany.com Settlement — Late-Feb Apparel & Sneaker Carts', 'Personal Website Sales', 132641],
+    [24, 'a1sneakersco.onhercules.app Settlement — Late-Feb Apparel & Sneaker Carts', 'Personal Website Sales', 132641],
     [26, 'Check #1042 — Emerald City Vintage 5-Pair Apparel & Shoe Buyout', 'Check Withdrawal', -97912],
     [27, 'Shopify Payments Payout — End-of-Feb Clearance Fitteds', 'Shopify Online Sales', 155354],
   ]),
@@ -341,7 +367,7 @@ export const INITIAL_CHECKING_LEDGER: ReconciledLedgerEntry[] = [
   // ── MARCH 2026: 13 deposits, 8 withdrawals | Ops Deposits: $15,400.00 ──
   ...buildMonthEntries(3, 1540000, [
     [1, 'Nike.com Commercial Order — Air Max Day & Spring Fleece Lot', 'Reseller Inventory', -124853],
-    [3, 'A1RetailCompany.com Settlement — Air Max 1 & Jordan 3 Launch', 'Personal Website Sales', 169247],
+    [3, 'a1sneakersco.onhercules.app Settlement — Air Max 1 & Jordan 3 Launch', 'Personal Website Sales', 169247],
     [5, 'Shopify Payments Payout — Spring Tech Fleece Tracksuits', 'Shopify Online Sales', 141862],
     [6, 'ATM Cash Deposit — 1201 3rd Ave, Seattle, WA 98101', 'ATM Deposit', 71085],
     [7, 'Square POS Settlement — Downtown First Thursday Pop-Up', 'Square Sales', 94538],
@@ -352,7 +378,7 @@ export const INITIAL_CHECKING_LEDGER: ReconciledLedgerEntry[] = [
     [14, 'Online Transfer — Supplier Escrow for Spring Consignment Lot', 'Online Transfer', -46025],
     [15, 'GOAT Seller Cashout — Air Jordan 1 Lost & Found & Air Force 1', 'Marketplace Payout', 129534],
     [17, 'ATM Cash Withdrawal — 1420 5th Ave, Seattle, WA 98101 (Buyout Cash)', 'ATM Withdrawal', -42060],
-    [18, 'A1RetailCompany.com Settlement — St. Patrick Green SB Dunk Drop', 'Personal Website Sales', 152873],
+    [18, 'a1sneakersco.onhercules.app Settlement — St. Patrick Green SB Dunk Drop', 'Personal Website Sales', 152873],
     [19, 'StockX Seller Payout — New Balance 990v6 & Jordan 4 Thunder', 'Marketplace Payout', 118649],
     [20, 'Pirate Ship / USPS Priority — March Insured Parcel Labels', 'Shipping & Fulfillment', -31284],
     [22, 'Shopify Payments Payout — Mid-March Cap & Hoodie Restock', 'Shopify Online Sales', 126418],
@@ -360,13 +386,13 @@ export const INITIAL_CHECKING_LEDGER: ReconciledLedgerEntry[] = [
     [25, 'Uline Supplies — Poly Mailers, Tamper Tape & Thermal Labels', 'Packaging & Supplies', -16842],
     [26, 'Square Online Checkout — Express Local Courier Orders', 'Square Sales', 102914],
     [27, 'Online Transfer — Q1 WA Business & Occupation Tax Reserve', 'Online Transfer', -74115],
-    [29, 'A1RetailCompany.com Settlement — Late-March Air Max & Fleece Batch', 'Personal Website Sales', 95131],
+    [29, 'a1sneakersco.onhercules.app Settlement — Late-March Air Max & Fleece Batch', 'Personal Website Sales', 95131],
   ]),
 
   // ── APRIL 2026: 12 deposits, 7 withdrawals | Ops Deposits: $14,500.00 ──
   ...buildMonthEntries(4, 1450000, [
     [2, 'Nike SNKRS Restock — Jordan 11 Low & Spring Dunk Pack', 'Reseller Inventory', -118426],
-    [3, 'A1RetailCompany.com Settlement — Opening Day Mariners Fitteds', 'Personal Website Sales', 148932],
+    [3, 'a1sneakersco.onhercules.app Settlement — Opening Day Mariners Fitteds', 'Personal Website Sales', 148932],
     [5, 'Shopify Payments Payout — April Sneaker & Fleece Checkout', 'Shopify Online Sales', 156418],
     [7, 'Square POS Settlement — T-Mobile Park Opening Week Pop-Up', 'Square Sales', 128574],
     [8, 'ATM Cash Deposit — 909 1st Ave, Seattle, WA 98104', 'ATM Deposit', 68035],
@@ -379,7 +405,7 @@ export const INITIAL_CHECKING_LEDGER: ReconciledLedgerEntry[] = [
     [19, 'Online Transfer — Q1 Federal Estimated Tax Payment Reserve', 'Online Transfer', -92530],
     [21, 'GOAT Seller Cashout — Air Jordan 4 Pine Green & AF1 White', 'Marketplace Payout', 112648],
     [22, 'UPS Ground & Pirate Ship — April Sneaker Fulfillment Labels', 'Shipping & Fulfillment', -28471],
-    [23, 'A1RetailCompany.com Settlement — Mid-April Apparel & Accessories', 'Personal Website Sales', 124567],
+    [23, 'a1sneakersco.onhercules.app Settlement — Mid-April Apparel & Accessories', 'Personal Website Sales', 124567],
     [25, 'Shopify Payments Payout — Late-April Retro Restock Carts', 'Shopify Online Sales', 118492],
     [27, 'Uline Packaging — Double-Wall 14x10x5 Sneaker Shipping Boxes', 'Packaging & Supplies', -24119],
     [28, 'Square Online Checkout — South Lake Union Delivery Orders', 'Square Sales', 96348],
@@ -389,7 +415,7 @@ export const INITIAL_CHECKING_LEDGER: ReconciledLedgerEntry[] = [
   // ── MAY 2026: 14 deposits, 9 withdrawals | Ops Deposits: $16,200.00 ──
   ...buildMonthEntries(5, 1620000, [
     [1, 'Nike SNKRS Drop — Air Jordan 4 Military Blue Wholesale Lot', 'Reseller Inventory', -136482],
-    [2, 'A1RetailCompany.com Settlement — Military Blue Launch Weekend', 'Personal Website Sales', 174263],
+    [2, 'a1sneakersco.onhercules.app Settlement — Military Blue Launch Weekend', 'Personal Website Sales', 174263],
     [4, 'Shopify Payments Payout — May Tech Fleece Shorts & Hoodies', 'Shopify Online Sales', 142819],
     [5, 'ATM Cash Deposit — 425 Bellevue Way NE, Bellevue, WA 98004', 'ATM Deposit', 82055],
     [6, 'Square POS Settlement — Bellevue Square Weekend Pop-Up', 'Square Sales', 118432],
@@ -400,7 +426,7 @@ export const INITIAL_CHECKING_LEDGER: ReconciledLedgerEntry[] = [
     [14, 'Online Transfer — Showroom Display Shelving & Fixtures', 'Online Transfer', -42530],
     [15, 'StockX Seller Payout — Air Jordan 11 Cool Grey & New Balance', 'Marketplace Payout', 124916],
     [16, 'ATM Cash Withdrawal — 10500 NE 8th St, Bellevue, WA 98004', 'ATM Withdrawal', -45025],
-    [17, 'A1RetailCompany.com Settlement — Mid-May City Connect Hat Drop', 'Personal Website Sales', 118673],
+    [17, 'a1sneakersco.onhercules.app Settlement — Mid-May City Connect Hat Drop', 'Personal Website Sales', 118673],
     [19, 'GOAT Seller Cashout — Nike Kobe 4 & Jordan 4 Bred Pairs', 'Marketplace Payout', 142815],
     [20, 'New Era Cap Co. Direct — Summer Mesh Truckers & Fitteds', 'Reseller Inventory', -48637],
     [21, 'Shopify Payments Payout — Late-May Fleece & Tees Batch', 'Shopify Online Sales', 126498],
@@ -416,7 +442,7 @@ export const INITIAL_CHECKING_LEDGER: ReconciledLedgerEntry[] = [
   // ── JUNE 2026: 11 deposits, 6 withdrawals | Ops Deposits: $13,400.00 ──
   ...buildMonthEntries(6, 1340000, [
     [2, 'Jordan Brand Allocation — Summer Jordan 1 Low & Shorts Pack', 'Reseller Inventory', -102847],
-    [3, 'A1RetailCompany.com Settlement — Early Summer Jordan 1 Low Drop', 'Personal Website Sales', 162419],
+    [3, 'a1sneakersco.onhercules.app Settlement — Early Summer Jordan 1 Low Drop', 'Personal Website Sales', 162419],
     [5, 'Shopify Payments Payout — Lightweight Tees & Fleece Shorts', 'Shopify Online Sales', 138652],
     [8, 'Square POS Settlement — Pike Place Summer Market Booth', 'Square Sales', 109427],
     [9, 'ATM Cash Deposit — 400 E Pine St, Seattle, WA 98122', 'ATM Deposit', 59065],
@@ -429,7 +455,7 @@ export const INITIAL_CHECKING_LEDGER: ReconciledLedgerEntry[] = [
     [22, 'Check #1046 — West Seattle Sneaker Estate Lot (4 Pairs)', 'Check Withdrawal', -72538],
     [23, 'GOAT Seller Cashout — Air Jordan 3 Black Cement & Apparel', 'Marketplace Payout', 118924],
     [25, 'Pirate Ship / USPS Priority — June Order Fulfillment Labels', 'Shipping & Fulfillment', -25416],
-    [26, 'A1RetailCompany.com Settlement — Late-June Summer Capsule Orders', 'Personal Website Sales', 134628],
+    [26, 'a1sneakersco.onhercules.app Settlement — Late-June Summer Capsule Orders', 'Personal Website Sales', 134628],
     [28, 'Shopify Payments Payout — End-of-June Hat & Tee Bundle Sales', 'Shopify Online Sales', 126878],
     [30, 'Square Online Checkout — Express Seattle Bike Courier Orders', 'Square Sales', 120437],
   ]),
@@ -437,7 +463,7 @@ export const INITIAL_CHECKING_LEDGER: ReconciledLedgerEntry[] = [
   // ── JULY 2026: 13 deposits, 8 withdrawals | Ops Deposits: $15,800.00 ──
   ...buildMonthEntries(7, 1580000, [
     [1, 'Nike.com Commercial Buy — Mid-Summer Dunk & Sportswear Fleece', 'Reseller Inventory', -129463],
-    [3, 'A1RetailCompany.com Settlement — July 4th Holiday Sneaker Drop', 'Personal Website Sales', 178412],
+    [3, 'a1sneakersco.onhercules.app Settlement — July 4th Holiday Sneaker Drop', 'Personal Website Sales', 178412],
     [5, 'Shopify Payments Payout — Independence Day Apparel Promo', 'Shopify Online Sales', 146829],
     [6, 'ATM Cash Deposit — 1420 5th Ave, Seattle, WA 98101', 'ATM Deposit', 76045],
     [8, 'Square POS Settlement — Southcenter Summer Pop-Up Booth', 'Square Sales', 112638],
@@ -450,7 +476,7 @@ export const INITIAL_CHECKING_LEDGER: ReconciledLedgerEntry[] = [
     [18, 'Online Transfer — Freight & Storage Unit Monthly Lease', 'Online Transfer', -52530],
     [19, 'GOAT Seller Cashout — Air Jordan 1 University Blue & Dunks', 'Marketplace Payout', 138427],
     [21, 'Foot Locker Pickup — Jordan 1 Mid & Air Force 1 Restock', 'Reseller Inventory', -76482],
-    [22, 'A1RetailCompany.com Settlement — Mid-July Fleece & Fitted Caps', 'Personal Website Sales', 119654],
+    [22, 'a1sneakersco.onhercules.app Settlement — Mid-July Fleece & Fitted Caps', 'Personal Website Sales', 119654],
     [24, 'Pirate Ship / UPS Ground — July Double-Box Sneaker Shipments', 'Shipping & Fulfillment', -33814],
     [25, 'Shopify Payments Payout — Late-July Sneaker Restock Batch', 'Shopify Online Sales', 124831],
     [26, 'Uline Supplies — Shoe Cartons, Silica Packs & Shipping Labels', 'Packaging & Supplies', -20817],
@@ -462,7 +488,7 @@ export const INITIAL_CHECKING_LEDGER: ReconciledLedgerEntry[] = [
   // ── AUGUST 2026: 15 deposits, 10 withdrawals | Ops Deposits: $17,900.00 ──
   ...buildMonthEntries(8, 1790000, [
     [1, 'Nike SNKRS Allocation — Back-to-School Jordan 1 & Dunk Pack', 'Reseller Inventory', -142684],
-    [2, 'A1RetailCompany.com Settlement — BTS Early-Access Sneaker Drop', 'Personal Website Sales', 168419],
+    [2, 'a1sneakersco.onhercules.app Settlement — BTS Early-Access Sneaker Drop', 'Personal Website Sales', 168419],
     [3, 'Shopify Payments Payout — Back-to-School Tech Fleece Sets', 'Shopify Online Sales', 152837],
     [5, 'ATM Cash Deposit — 909 1st Ave, Seattle, WA 98104', 'ATM Deposit', 84055],
     [6, 'Square POS Settlement — University District Pop-Up Event', 'Square Sales', 124692],
@@ -475,7 +501,7 @@ export const INITIAL_CHECKING_LEDGER: ReconciledLedgerEntry[] = [
     [14, 'Foot Locker District Pickup — Back-to-School AF1 & Jordan 3', 'Reseller Inventory', -72419],
     [15, 'GOAT Seller Cashout — Air Jordan 6 Carmine & Nike Fleece', 'Marketplace Payout', 119847],
     [16, 'Online Transfer — Photography Studio & Product Listing Shoot', 'Online Transfer', -34060],
-    [17, 'A1RetailCompany.com Settlement — Mid-Aug Seahawks & NFL Caps', 'Personal Website Sales', 134628],
+    [17, 'a1sneakersco.onhercules.app Settlement — Mid-Aug Seahawks & NFL Caps', 'Personal Website Sales', 134628],
     [18, 'Nike.com Apparel Order — Club Fleece Hoodies & Cargo Joggers', 'Reseller Inventory', -54218],
     [19, 'Shopify Payments Payout — Late-Aug Tech Fleece Bundle Sales', 'Shopify Online Sales', 128541],
     [20, 'Pirate Ship / UPS Insured — August Peak Fulfillment Labels', 'Shipping & Fulfillment', -36482],
@@ -491,7 +517,7 @@ export const INITIAL_CHECKING_LEDGER: ReconciledLedgerEntry[] = [
   // ── SEPTEMBER 2026: 10 deposits, 5 withdrawals | Ops Deposits: $12,400.00 ──
   ...buildMonthEntries(9, 1240000, [
     [2, 'Jordan Brand Wholesale — Fall Jordan 12 & Club Fleece Order', 'Reseller Inventory', -108437],
-    [3, 'A1RetailCompany.com Settlement — Fall Launch Jordan 12 & Fleece', 'Personal Website Sales', 158429],
+    [3, 'a1sneakersco.onhercules.app Settlement — Fall Launch Jordan 12 & Fleece', 'Personal Website Sales', 158429],
     [6, 'Shopify Payments Payout — Seahawks Season Opener Apparel', 'Shopify Online Sales', 142618],
     [8, 'Square POS Settlement — Pioneer Square Game-Day Pop-Up', 'Square Sales', 119543],
     [10, 'ATM Cash Deposit — 2101 Westlake Ave, Seattle, WA 98121', 'ATM Deposit', 61045],
@@ -503,14 +529,14 @@ export const INITIAL_CHECKING_LEDGER: ReconciledLedgerEntry[] = [
     [20, 'StockX Seller Payout — Nike Dunk Low Michigan & SB Dunks', 'Marketplace Payout', 148263],
     [22, 'GOAT Seller Cashout — Air Jordan 3 Fire Red & New Era Lot', 'Marketplace Payout', 112684],
     [24, 'Check #1049 — Kirkland Private Collector 4-Pair Buyout', 'Check Withdrawal', -37218],
-    [26, 'A1RetailCompany.com Settlement — Late-Sep Fleece & Fitted Caps', 'Personal Website Sales', 129451],
+    [26, 'a1sneakersco.onhercules.app Settlement — Late-Sep Fleece & Fitted Caps', 'Personal Website Sales', 129451],
     [28, 'Shopify Payments Payout — End-of-Q3 Restock Online Orders', 'Shopify Online Sales', 130404],
   ]),
 
   // ── OCTOBER 2026: 12 deposits, 7 withdrawals | Ops Deposits: $14,900.00 ──
   ...buildMonthEntries(10, 1490000, [
     [1, 'Nike SNKRS Restock — Halloween Dunk & Fall Jordan 4 Pack', 'Reseller Inventory', -121846],
-    [2, 'A1RetailCompany.com Settlement — Early Oct Jordan 4 & Fleece', 'Personal Website Sales', 162418],
+    [2, 'a1sneakersco.onhercules.app Settlement — Early Oct Jordan 4 & Fleece', 'Personal Website Sales', 162418],
     [4, 'Shopify Payments Payout — October Outerwear & Tech Fleece', 'Shopify Online Sales', 144629],
     [6, 'Square POS Settlement — Capitol Hill Autumn Pop-Up Booth', 'Square Sales', 118432],
     [8, 'ATM Cash Deposit — 10820 NE 4th St, Bellevue, WA 98004', 'ATM Deposit', 71055],
@@ -523,7 +549,7 @@ export const INITIAL_CHECKING_LEDGER: ReconciledLedgerEntry[] = [
     [18, 'Online Transfer — Holiday Inventory Pre-Order Deposit', 'Online Transfer', -78530],
     [20, 'GOAT Seller Cashout — Air Jordan 11 Jubilee & Apparel', 'Marketplace Payout', 121684],
     [22, 'Pirate Ship / UPS Ground — October Insured Shipping Labels', 'Shipping & Fulfillment', -29642],
-    [23, 'A1RetailCompany.com Settlement — Mid-Oct Halloween Dunk Orders', 'Personal Website Sales', 136492],
+    [23, 'a1sneakersco.onhercules.app Settlement — Mid-Oct Halloween Dunk Orders', 'Personal Website Sales', 136492],
     [25, 'Uline Packaging — Holiday Double-Wall Cartons & Labels', 'Packaging & Supplies', -22481],
     [27, 'Shopify Payments Payout — Late-Oct Fleece & Fitteds Batch', 'Shopify Online Sales', 128419],
     [29, 'Square Online Checkout — Pre-Holiday Local Pickup Orders', 'Square Sales', 104618],
@@ -533,7 +559,7 @@ export const INITIAL_CHECKING_LEDGER: ReconciledLedgerEntry[] = [
   // ── NOVEMBER 2026: 14 deposits, 9 withdrawals | Ops Deposits: $17,100.00 ──
   ...buildMonthEntries(11, 1710000, [
     [1, 'Nike.com Commercial Buy — Holiday Jordan & Tech Fleece Drop', 'Reseller Inventory', -138426],
-    [2, 'A1RetailCompany.com Settlement — Early Nov Holiday Outerwear', 'Personal Website Sales', 156418],
+    [2, 'a1sneakersco.onhercules.app Settlement — Early Nov Holiday Outerwear', 'Personal Website Sales', 156418],
     [4, 'Shopify Payments Payout — Pre-Black Friday Early Access', 'Shopify Online Sales', 142689],
     [5, 'ATM Cash Deposit — 909 1st Ave, Seattle, WA 98104', 'ATM Deposit', 79045],
     [6, 'Square POS Settlement — First Thursday Downtown Showroom', 'Square Sales', 112463],
@@ -546,21 +572,21 @@ export const INITIAL_CHECKING_LEDGER: ReconciledLedgerEntry[] = [
     [15, 'StockX Seller Payout — Air Jordan 1 Shadow & SB Dunk Lot', 'Marketplace Payout', 128941],
     [16, 'GOAT Seller Cashout — Air Jordan 11 Gratitude & Tech Fleece', 'Marketplace Payout', 118426],
     [18, 'Online Transfer — Holiday Warehouse & Temp Packing Help', 'Online Transfer', -48530],
-    [19, 'A1RetailCompany.com Settlement — Pre-Thanksgiving Apparel Push', 'Personal Website Sales', 134627],
+    [19, 'a1sneakersco.onhercules.app Settlement — Pre-Thanksgiving Apparel Push', 'Personal Website Sales', 134627],
     [21, 'Pirate Ship / UPS Priority — November Holiday Fulfillment', 'Shipping & Fulfillment', -34817],
     [22, 'Shopify Payments Payout — Pre-BFCM Sneaker Restock Batch', 'Shopify Online Sales', 129548],
     [23, 'Uline Supplies — Holiday Mailers, Gift Tissue & Ribbon', 'Packaging & Supplies', -24619],
     [24, 'Square Online Checkout — Thanksgiving Week Local Pickups', 'Square Sales', 98416],
     [25, 'ATM Cash Deposit — 425 Bellevue Way NE, Bellevue, WA 98004', 'ATM Deposit', 54035],
-    [27, 'A1RetailCompany.com Settlement — Black Friday Doorbuster Orders', 'Personal Website Sales', 184263],
+    [27, 'a1sneakersco.onhercules.app Settlement — Black Friday Doorbuster Orders', 'Personal Website Sales', 184263],
     [28, 'Online Transfer — WA Sales Tax Reserve Allocation', 'Online Transfer', -17245],
     [30, 'Shopify Payments Payout — Small Business Saturday Checkout', 'Shopify Online Sales', 118939],
   ]),
 
-  // ── DECEMBER 2026 (Dec 01–17 cutoff): 12 ops deposits + Mercury Check #4821 = 13 deposits, 8 withdrawals | Ops Deposits: $16,000.00 ──
-  ...buildMonthEntries(12, 1600000, [
+  // ── DECEMBER 2026 (Dec 01–17 cutoff): 12 deposits, 8 withdrawals | Ops Deposits: $10,500.00 ($200–$1,500 range) ──
+  ...buildMonthEntries(12, 1050000, [
     [1, 'Nike SNKRS Allocation — Dec Holiday Jordan 11 & Dunk Lot', 'Reseller Inventory', -124837],
-    [2, 'A1RetailCompany.com Settlement — Cyber Monday Sneaker Orders', 'Personal Website Sales', 176429],
+    [2, 'a1sneakersco.onhercules.app Settlement — Cyber Monday Sneaker Orders', 'Personal Website Sales', 176429],
     [3, 'Shopify Payments Payout — Cyber Week Tech Fleece & Fitteds', 'Shopify Online Sales', 152841],
     [4, 'ATM Cash Deposit — 909 1st Ave, Seattle, WA 98104', 'ATM Deposit', 68055],
     [5, 'Square POS Settlement — December Holiday Pop-Up Showcase', 'Square Sales', 114628],
@@ -568,19 +594,18 @@ export const INITIAL_CHECKING_LEDGER: ReconciledLedgerEntry[] = [
     [7, 'Amazon Storefront Payout — Holiday Nike Apparel & Beanies', 'Amazon Marketplace', 112463],
     [8, 'Check #1052 — Pioneer Square Private Collector Buyout (6 Pairs)', 'Check Withdrawal', -89542],
     [9, 'eBay Authenticity Guarantee — Jordan 11 Concord & Dunk Low', 'eBay Marketplace', 138694],
-    [10, MERCURY_DEPOSIT_DESCRIPTION, 'Check Deposit', MERCURY_DEPOSIT_CENTS],
     [10, 'ATM Cash Withdrawal — 300 Pine St, Seattle, WA 98101 (Holiday Cash)', 'ATM Withdrawal', -39025],
     [11, 'StockX Seller Payout — Air Jordan 4 Retro & Travis Low Sale', 'Marketplace Payout', 129546],
     [11, 'Foot Locker Pickup — Holiday Jordan 3 & Air Force 1 Restock', 'Reseller Inventory', -68427],
-    [12, 'A1RetailCompany.com Settlement — Mid-Dec Gift Box Sneaker Orders', 'Personal Website Sales', 148273],
+    [12, 'a1sneakersco.onhercules.app Settlement — Mid-Dec Gift Box Sneaker Orders', 'Personal Website Sales', 148273],
     [13, 'Pirate Ship / UPS Ground — Insured Holiday Double-Box Labels', 'Shipping & Fulfillment', -32614],
     [13, 'GOAT Seller Cashout — Air Jordan 5 Retro & Nike Tech Fleece', 'Marketplace Payout', 124689],
     [14, 'Uline Packaging — Holiday Gift Cartons & Tamper Tape', 'Packaging & Supplies', -21482],
     [15, 'Shopify Payments Payout — Holiday Express Shipping Checkout', 'Shopify Online Sales', 136492],
     [15, 'Online Transfer — Year-End Accountant & Sales Tax Reserve', 'Online Transfer', -42815],
     [16, 'Square Online Checkout — Seattle Same-Day Holiday Couriers', 'Square Sales', 118437],
-    [17, 'A1RetailCompany.com Settlement — Final Pre-Cutoff Gift Orders', 'Personal Website Sales', 179453],
-  ]),
+    [17, 'a1sneakersco.onhercules.app Settlement — Final Pre-Cutoff Gift Orders', 'Personal Website Sales', 179453],
+  ], { minCents: 21500, maxCents: 148500 }),
 ];
 
 export const INITIAL_CHECKING_BALANCE_CENTS = INITIAL_CHECKING_LEDGER.reduce(
@@ -595,7 +620,7 @@ const RUN_TO_DATE_DEPOSIT_TEMPLATES: Array<{
   category: string;
 }> = [
   {
-    desc: (label) => `A1RetailCompany.com Settlement — Direct Online Orders (${label})`,
+    desc: (label) => `a1sneakersco.onhercules.app Settlement — Direct Online Orders (${label})`,
     category: 'Personal Website Sales',
   },
   {
@@ -737,7 +762,30 @@ export function getCheckingLedgerThroughDate(
     // Deposit on almost every day (~2 out of 3 days, matching 10–15+ deposits/mo rhythm)
     if (dayIdx % 3 !== 2 || (h & 3) === 0) {
       const tpl = RUN_TO_DATE_DEPOSIT_TEMPLATES[(h + dayIdx) % RUN_TO_DATE_DEPOSIT_TEMPLATES.length];
-      let cents = 101500 + (h % 43000); // $1,015.00 – $1,445.00
+      const bucket = (h >>> 3) % 10;
+      let cents: number;
+      if (monthKey === '2026-12') {
+        // December deposits kept strictly between $200 and $1,500
+        if (bucket < 4) {
+          // Lower (~40%): $215.00 – $620.00
+          cents = 21500 + ((h >>> 7) % 40500);
+        } else if (bucket < 7) {
+          // Mid (~30%): $625.00 – $1,080.00
+          cents = 62500 + ((h >>> 7) % 45500);
+        } else {
+          // Upper (~30%): $1,085.00 – $1,485.00
+          cents = 108500 + ((h >>> 7) % 40000);
+        }
+      } else if (bucket < 4) {
+        // Lower deposits (~40%): $285.00 – $895.00
+        cents = 28500 + ((h >>> 7) % 61000);
+      } else if (bucket < 7) {
+        // Mid deposits (~30%): $905.00 – $1,485.00
+        cents = 90500 + ((h >>> 7) % 58000);
+      } else {
+        // Higher deposits (~30%): $1,515.00 – $2,350.00
+        cents = 151500 + ((h >>> 7) % 83500);
+      }
       if (cents % 100 === 0) cents += 17 + (h % 71);
       extras.push({
         txDate,

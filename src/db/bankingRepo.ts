@@ -10,8 +10,6 @@ import {
 import {
   ACCOUNT_OPEN_DATE_ISO,
   ACCOUNT_OPEN_DATE_LABEL,
-  MERCURY_DEPOSIT_CENTS,
-  MERCURY_DEPOSIT_DESCRIPTION,
   RESALE_LEDGER_MARKER,
   formatShortDateLabel,
   getCheckingLedgerThroughDate,
@@ -84,12 +82,6 @@ export async function ensureStarterBusinessData(uid: string) {
       const hasPreOpenTx = allUserTx.some(
         (row) => parseTxDateToIso(row.txDate) < ACCOUNT_OPEN_DATE_ISO
       );
-      const mercuryMatches = allUserTx.filter(
-        (row) =>
-          row.accountId === checking.id &&
-          row.description === MERCURY_DEPOSIT_DESCRIPTION &&
-          row.amountCents === MERCURY_DEPOSIT_CENTS
-      );
       const hasLegacyResaleRows = allUserTx.some(
         (row) =>
           row.accountId === checking.id && isLegacySeededDescription(row.description)
@@ -135,7 +127,6 @@ export async function ensureStarterBusinessData(uid: string) {
         hasLegacyResaleRows ||
         hasOutdatedSeedEntry ||
         hasMissingRunToDateEntries ||
-        mercuryMatches.length !== 1 ||
         !hasResaleMarker;
 
       if (!needsAccountInfoSync && !needsLedgerMigration) {
@@ -200,23 +191,8 @@ export async function ensureStarterBusinessData(uid: string) {
             );
         }
 
-        // 3. Deduplicate Mercury deposit if repeated, normalize categories, and seed any missing Dec 10-17 entries
+        // 3. Normalize categories and seed any missing entries
         const remainingTx = currentTx.filter((row) => !obsoleteIds.includes(row.id));
-        const existingMercury = remainingTx.filter(
-          (row) => row.description === MERCURY_DEPOSIT_DESCRIPTION
-        );
-
-        if (existingMercury.length > 1) {
-          const duplicateIds = existingMercury.slice(1).map((row) => row.id);
-          await tx
-            .delete(businessTransactions)
-            .where(
-              and(
-                eq(businessTransactions.userUid, uid),
-                inArray(businessTransactions.id, duplicateIds)
-              )
-            );
-        }
 
         for (const row of remainingTx) {
           const match = targetByDescription.get(row.description);

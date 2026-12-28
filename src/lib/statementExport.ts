@@ -13,6 +13,7 @@ import {
   ShadingType,
   Table,
   TableCell,
+  TableLayoutType,
   TableRow,
   TextRun,
   WidthType,
@@ -1063,7 +1064,7 @@ export function buildStatementDisclosures(model: StatementModel): StatementDiscl
 
   const channelList: string[] = [];
   const hasText = (re: RegExp) => model.rows.some((r) => re.test(r.description) || re.test(r.category));
-  if (hasText(/A1RetailCompany\.com/i)) channelList.push('A1RetailCompany.com');
+  if (hasText(/a1sneakersco\.onhercules\.app/i)) channelList.push('a1sneakersco.onhercules.app');
   if (hasText(/Shopify/i)) channelList.push('Shopify Payments');
   if (hasText(/Square/i)) channelList.push('Square');
   if (hasText(/Amazon/i)) channelList.push('Amazon Storefront');
@@ -1446,12 +1447,26 @@ export function exportStatementPdf(model: StatementModel) {
       fillColor: [247, 247, 248],
     },
     columnStyles: {
-      0: { cellWidth: 42 },
-      1: { cellWidth: 44, halign: 'center' },
-      2: { cellWidth: 230 },
-      3: { halign: 'right', cellWidth: 70 },
-      4: { halign: 'right', cellWidth: 70 },
-      5: { halign: 'right', cellWidth: 72, fontStyle: 'bold' },
+      0: { cellWidth: 44, halign: 'left' },
+      1: { cellWidth: 42, halign: 'center' },
+      2: { cellWidth: 226, halign: 'left' },
+      3: { cellWidth: 72, halign: 'right' },
+      4: { cellWidth: 72, halign: 'right' },
+      5: { cellWidth: 72, halign: 'right', fontStyle: 'bold' },
+    },
+    tableWidth: pageWidth - margin * 2,
+    didParseCell: (hookData) => {
+      const col = hookData.column.index;
+      if (col === 1) {
+        hookData.cell.styles.halign = 'center';
+      } else if (col === 3 || col === 4 || col === 5) {
+        hookData.cell.styles.halign = 'right';
+      } else {
+        hookData.cell.styles.halign = 'left';
+      }
+      if (hookData.section === 'head') {
+        hookData.cell.styles.valign = 'bottom';
+      }
     },
   });
 
@@ -1665,12 +1680,19 @@ export function exportStatementPdf(model: StatementModel) {
       lineColor: [0, 0, 0],
     },
     columnStyles: {
-      0: { cellWidth: 184 },
+      0: { cellWidth: 184, halign: 'left' },
       1: { cellWidth: 64, halign: 'right' },
       2: { cellWidth: 62, halign: 'right' },
       3: { cellWidth: 56, halign: 'right' },
       4: { cellWidth: 88, halign: 'right' },
       5: { cellWidth: 74, halign: 'right' },
+    },
+    tableWidth: pageWidth - margin * 2,
+    didParseCell: (hookData) => {
+      hookData.cell.styles.halign = hookData.column.index === 0 ? 'left' : 'right';
+      if (hookData.section === 'head') {
+        hookData.cell.styles.valign = 'bottom';
+      }
     },
   });
 
@@ -2046,17 +2068,21 @@ function makeDocxCell(
     align?: (typeof AlignmentType)[keyof typeof AlignmentType];
     fontSize?: number;
     widthPct?: number;
+    widthDxa?: number;
     font?: string;
+    noWrap?: boolean;
   } = {}
 ): TableCell {
   return new TableCell({
-    width: options.widthPct
-      ? { size: options.widthPct, type: WidthType.PERCENTAGE }
-      : undefined,
+    width: options.widthDxa
+      ? { size: options.widthDxa, type: WidthType.DXA }
+      : options.widthPct
+        ? { size: options.widthPct, type: WidthType.PERCENTAGE }
+        : undefined,
     shading: options.fill
       ? { type: ShadingType.CLEAR, color: 'auto', fill: options.fill }
       : undefined,
-    margins: { top: 60, bottom: 60, left: 80, right: 80 },
+    margins: { top: 60, bottom: 60, left: 72, right: 72 },
     children: [
       new Paragraph({
         alignment: options.align ?? AlignmentType.LEFT,
@@ -2739,8 +2765,13 @@ export async function exportStatementDocx(model: StatementModel) {
     ],
   });
 
+  // Exact US Letter printable width with 720 DXA (0.5") left/right margins = 10,800 DXA
+  const txColWidths = [972, 972, 4644, 1404, 1404, 1404] as const;
+
   const txTable = new Table({
-    width: { size: 100, type: WidthType.PERCENTAGE },
+    width: { size: 10800, type: WidthType.DXA },
+    layout: TableLayoutType.FIXED,
+    columnWidths: [...txColWidths],
     borders: {
       top: { style: BorderStyle.SINGLE, size: 12, color: '000000' },
       bottom: { style: BorderStyle.SINGLE, size: 12, color: '000000' },
@@ -2753,16 +2784,12 @@ export async function exportStatementDocx(model: StatementModel) {
       new TableRow({
         tableHeader: true,
         children: [
-          makeDocxCell('Date', { bold: true, widthPct: 10 }),
-          makeDocxCell('Check Number', { bold: true, widthPct: 10, align: AlignmentType.CENTER }),
-          makeDocxCell('Description', { bold: true, widthPct: 44 }),
-          makeDocxCell('Deposits/Credits', { bold: true, widthPct: 12, align: AlignmentType.RIGHT }),
-          makeDocxCell('Withdrawals/Debits', {
-            bold: true,
-            widthPct: 12,
-            align: AlignmentType.RIGHT,
-          }),
-          makeDocxCell('Ending daily balance', { bold: true, widthPct: 12, align: AlignmentType.RIGHT }),
+          makeDocxCell('Date', { bold: true, widthDxa: txColWidths[0], align: AlignmentType.LEFT }),
+          makeDocxCell('Check Number', { bold: true, widthDxa: txColWidths[1], align: AlignmentType.CENTER }),
+          makeDocxCell('Description', { bold: true, widthDxa: txColWidths[2], align: AlignmentType.LEFT }),
+          makeDocxCell('Deposits/Credits', { bold: true, widthDxa: txColWidths[3], align: AlignmentType.RIGHT }),
+          makeDocxCell('Withdrawals/Debits', { bold: true, widthDxa: txColWidths[4], align: AlignmentType.RIGHT }),
+          makeDocxCell('Ending daily balance', { bold: true, widthDxa: txColWidths[5], align: AlignmentType.RIGHT }),
         ],
       }),
       ...(model.rows.length > 0
@@ -2771,21 +2798,27 @@ export async function exportStatementDocx(model: StatementModel) {
               new TableRow({
                 children: [
                   makeDocxCell(row.shortSlashDate, {
+                    widthDxa: txColWidths[0],
                     fill: idx % 2 === 1 ? 'F7F7F8' : undefined,
+                    align: AlignmentType.LEFT,
                     fontSize: 16,
                   }),
                   makeDocxCell(row.checkNumber, {
+                    widthDxa: txColWidths[1],
                     fill: idx % 2 === 1 ? 'F7F7F8' : undefined,
                     align: AlignmentType.CENTER,
                     fontSize: 16,
                   }),
                   makeDocxCell(row.description, {
+                    widthDxa: txColWidths[2],
                     fill: idx % 2 === 1 ? 'F7F7F8' : undefined,
+                    align: AlignmentType.LEFT,
                     fontSize: 16,
                   }),
                   makeDocxCell(
                     row.amountCents >= 0 ? formatPlainNumberCents(row.amountCents) : '',
                     {
+                      widthDxa: txColWidths[3],
                       fill: idx % 2 === 1 ? 'F7F7F8' : undefined,
                       align: AlignmentType.RIGHT,
                       fontSize: 16,
@@ -2794,12 +2827,14 @@ export async function exportStatementDocx(model: StatementModel) {
                   makeDocxCell(
                     row.amountCents < 0 ? formatPlainNumberCents(Math.abs(row.amountCents)) : '',
                     {
+                      widthDxa: txColWidths[4],
                       fill: idx % 2 === 1 ? 'F7F7F8' : undefined,
                       align: AlignmentType.RIGHT,
                       fontSize: 16,
                     }
                   ),
                   makeDocxCell(formatPlainNumberCents(row.runningBalanceCents), {
+                    widthDxa: txColWidths[5],
                     bold: true,
                     fill: idx % 2 === 1 ? 'F7F7F8' : undefined,
                     align: AlignmentType.RIGHT,
@@ -2811,12 +2846,13 @@ export async function exportStatementDocx(model: StatementModel) {
         : [
             new TableRow({
               children: [
-                makeDocxCell(model.startShortSlash, { fontSize: 16 }),
-                makeDocxCell('', { fontSize: 16 }),
-                makeDocxCell('No posted transactions in this period.', { fontSize: 16 }),
-                makeDocxCell('', { fontSize: 16 }),
-                makeDocxCell('', { fontSize: 16 }),
+                makeDocxCell(model.startShortSlash, { widthDxa: txColWidths[0], fontSize: 16 }),
+                makeDocxCell('', { widthDxa: txColWidths[1], fontSize: 16 }),
+                makeDocxCell('No posted transactions in this period.', { widthDxa: txColWidths[2], fontSize: 16 }),
+                makeDocxCell('', { widthDxa: txColWidths[3], fontSize: 16 }),
+                makeDocxCell('', { widthDxa: txColWidths[4], fontSize: 16 }),
                 makeDocxCell(formatPlainNumberCents(model.endingBalanceCents), {
+                  widthDxa: txColWidths[5],
                   bold: true,
                   align: AlignmentType.RIGHT,
                   fontSize: 16,
@@ -2826,22 +2862,25 @@ export async function exportStatementDocx(model: StatementModel) {
           ]),
       new TableRow({
         children: [
-          makeDocxCell('', { bold: true, fill: 'F2F2F2', fontSize: 16 }),
-          makeDocxCell('', { bold: true, fill: 'F2F2F2', fontSize: 16 }),
-          makeDocxCell('Totals', { bold: true, fill: 'F2F2F2', fontSize: 16 }),
+          makeDocxCell('', { widthDxa: txColWidths[0], bold: true, fill: 'F2F2F2', fontSize: 16 }),
+          makeDocxCell('', { widthDxa: txColWidths[1], bold: true, fill: 'F2F2F2', fontSize: 16 }),
+          makeDocxCell('Totals', { widthDxa: txColWidths[2], bold: true, fill: 'F2F2F2', fontSize: 16 }),
           makeDocxCell(formatPlainNumberCents(model.totalDepositsCents), {
+            widthDxa: txColWidths[3],
             bold: true,
             fill: 'F2F2F2',
             align: AlignmentType.RIGHT,
             fontSize: 16,
           }),
           makeDocxCell(formatPlainNumberCents(model.totalWithdrawalsCents), {
+            widthDxa: txColWidths[4],
             bold: true,
             fill: 'F2F2F2',
             align: AlignmentType.RIGHT,
             fontSize: 16,
           }),
           makeDocxCell(formatPlainNumberCents(model.endingBalanceCents), {
+            widthDxa: txColWidths[5],
             bold: true,
             fill: 'F2F2F2',
             align: AlignmentType.RIGHT,
