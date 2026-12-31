@@ -57,6 +57,11 @@ import {
   exportStatementPdf,
   formatCurrencyCents,
 } from '../lib/statementExport';
+import {
+  buildInternalMtdModel,
+  exportInternalMtdDocx,
+  exportInternalMtdPdf,
+} from '../lib/internalMtdExport';
 import { BrokerageWorkspace } from './BrokerageWorkspace';
 import { StatementPreviewModal } from './StatementPreviewModal';
 import { VoidedCheckModal } from './VoidedCheckModal';
@@ -612,6 +617,44 @@ export const BusinessOnlineDashboard: React.FC<BusinessOnlineDashboardProps> = (
       setExportNotice(`Downloaded Balance Sheet CSV for ${statementModel.periodLabel}.`);
     } catch {
       setLoadError('Unable to generate Balance Sheet CSV. Please try again.');
+    }
+  };
+
+  const handleExportInternalMtdDocx = async (targetMonthKey = '2026-12') => {
+    setExportNotice(null);
+    setExportingFormat('docx');
+    try {
+      const mtdModel = buildInternalMtdModel({
+        transactions,
+        monthKey: targetMonthKey,
+        businessName: 'A1 Retail Company LLC',
+        referenceDate: sessionDate,
+      });
+      const filename = await exportInternalMtdDocx(mtdModel);
+      setExportNotice(`Downloaded ${filename} (${mtdModel.monthLabel} Internal Bookkeeping Report).`);
+    } catch {
+      setLoadError('Unable to generate MTD Internal Bookkeeping Report DOCX. Please try again.');
+    } finally {
+      setExportingFormat(null);
+    }
+  };
+
+  const handleExportInternalMtdPdf = (targetMonthKey = '2026-12') => {
+    setExportNotice(null);
+    setExportingFormat('pdf');
+    try {
+      const mtdModel = buildInternalMtdModel({
+        transactions,
+        monthKey: targetMonthKey,
+        businessName: 'A1 Retail Company LLC',
+        referenceDate: sessionDate,
+      });
+      const filename = exportInternalMtdPdf(mtdModel);
+      setExportNotice(`Downloaded ${filename} (${mtdModel.monthLabel} Internal Bookkeeping Report).`);
+    } catch {
+      setLoadError('Unable to generate MTD Internal Bookkeeping Report PDF. Please try again.');
+    } finally {
+      setExportingFormat(null);
     }
   };
 
@@ -1584,6 +1627,22 @@ export const BusinessOnlineDashboard: React.FC<BusinessOnlineDashboardProps> = (
                         </button>
                         <button
                           type="button"
+                          disabled={exportingFormat !== null}
+                          onClick={() => handleExportInternalMtdPdf('2026-12')}
+                          className="px-3 py-1 rounded border border-slate-400 bg-slate-50 hover:bg-slate-800 hover:text-white text-slate-800 text-[12px] font-semibold transition-colors cursor-pointer disabled:opacity-50"
+                        >
+                          Dec MTD (PDF)
+                        </button>
+                        <button
+                          type="button"
+                          disabled={exportingFormat !== null}
+                          onClick={() => void handleExportInternalMtdDocx('2026-12')}
+                          className="px-3 py-1 rounded border border-slate-400 bg-slate-50 hover:bg-slate-800 hover:text-white text-slate-800 text-[12px] font-semibold transition-colors cursor-pointer disabled:opacity-50"
+                        >
+                          Dec MTD (DOCX)
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => {
                             setVoidedCheckAccountId(
                               stmtAccountId === 'all' ? routingAccount?.id : stmtAccountId
@@ -2548,6 +2607,24 @@ export const BusinessOnlineDashboard: React.FC<BusinessOnlineDashboardProps> = (
                       >
                         <FileSpreadsheet className="w-3.5 h-3.5" />
                         Balance Sheet (CSV)
+                      </button>
+                      <button
+                        type="button"
+                        disabled={loading || exportingFormat !== null}
+                        onClick={() => handleExportInternalMtdPdf('2026-12')}
+                        className="inline-flex items-center gap-1.5 bg-slate-50 hover:bg-slate-800 border border-slate-400 text-slate-800 hover:text-white text-[12px] font-semibold px-3.5 py-1.5 rounded-full transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        <FileText className="w-3.5 h-3.5" />
+                        Dec MTD Report (PDF)
+                      </button>
+                      <button
+                        type="button"
+                        disabled={loading || exportingFormat !== null}
+                        onClick={() => void handleExportInternalMtdDocx('2026-12')}
+                        className="inline-flex items-center gap-1.5 bg-slate-50 hover:bg-slate-800 border border-slate-400 text-slate-800 hover:text-white text-[12px] font-semibold px-3.5 py-1.5 rounded-full transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        <FileSpreadsheet className="w-3.5 h-3.5" />
+                        Dec MTD Report (DOCX)
                       </button>
                     </div>
                   </div>
